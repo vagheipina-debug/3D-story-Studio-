@@ -355,18 +355,57 @@ data class LanguageVersion(
     val scriptText: String
 )
 
+enum class VideoQualityTier(
+    val label: String,
+    val shortBadge: String,
+    val recommendedBitrateMbps: Float
+) {
+    HD_720P("HD 720p", "720p", 6f),
+    FHD_1080P("Full HD 1080p", "1080p", 12f),
+    QHD_2K("2K QHD", "2K", 22f),
+    UHD_4K("4K UHD", "4K", 36f)
+}
+
 enum class ResolutionPreset(
     val displayName: String,
     val width: Int,
     val height: Int,
-    val aspectLabel: String
+    val aspectLabel: String,
+    val qualityTier: VideoQualityTier
 ) {
-    HD_720_1280("720 × 1280 (9:16 Reels HD)", 720, 1280, "9:16"),
-    FHD_1080_1920("1080 × 1920 (9:16 Reels FHD)", 1080, 1920, "9:16"),
-    FHD_1920_1080("1920 × 1080 (16:9 YouTube)", 1920, 1080, "16:9"),
-    SQ_1080_1080("1080 × 1080 (1:1 Square)", 1080, 1080, "1:1");
+    HD_720_1280("720 × 1280 (9:16 Reels HD)", 720, 1280, "9:16", VideoQualityTier.HD_720P),
+    FHD_1080_1920("1080 × 1920 (9:16 Reels FHD)", 1080, 1920, "9:16", VideoQualityTier.FHD_1080P),
+    QHD_1440_2560("1440 × 2560 (9:16 Reels 2K)", 1440, 2560, "9:16", VideoQualityTier.QHD_2K),
+    UHD_2160_3840("2160 × 3840 (9:16 Reels 4K)", 2160, 3840, "9:16", VideoQualityTier.UHD_4K),
+    HD_1280_720("1280 × 720 (16:9 YouTube HD)", 1280, 720, "16:9", VideoQualityTier.HD_720P),
+    FHD_1920_1080("1920 × 1080 (16:9 YouTube FHD)", 1920, 1080, "16:9", VideoQualityTier.FHD_1080P),
+    QHD_2560_1440("2560 × 1440 (16:9 YouTube 2K)", 2560, 1440, "16:9", VideoQualityTier.QHD_2K),
+    UHD_3840_2160("3840 × 2160 (16:9 YouTube 4K)", 3840, 2160, "16:9", VideoQualityTier.UHD_4K),
+    SQ_1080_1080("1080 × 1080 (1:1 Square FHD)", 1080, 1080, "1:1", VideoQualityTier.FHD_1080P),
+    SQ_2160_2160("2160 × 2160 (1:1 Square 4K)", 2160, 2160, "1:1", VideoQualityTier.UHD_4K);
 
     val aspectRatio: Float get() = width.toFloat() / height.toFloat()
+
+    companion object {
+        fun forAspectAndTier(aspectLabel: String, tier: VideoQualityTier): ResolutionPreset {
+            return entries.firstOrNull { it.aspectLabel == aspectLabel && it.qualityTier == tier }
+                ?: when (aspectLabel) {
+                    "16:9" -> when (tier) {
+                        VideoQualityTier.HD_720P -> HD_1280_720
+                        VideoQualityTier.FHD_1080P -> FHD_1920_1080
+                        VideoQualityTier.QHD_2K -> QHD_2560_1440
+                        VideoQualityTier.UHD_4K -> UHD_3840_2160
+                    }
+                    "1:1" -> if (tier == VideoQualityTier.UHD_4K || tier == VideoQualityTier.QHD_2K) SQ_2160_2160 else SQ_1080_1080
+                    else -> when (tier) {
+                        VideoQualityTier.HD_720P -> HD_720_1280
+                        VideoQualityTier.FHD_1080P -> FHD_1080_1920
+                        VideoQualityTier.QHD_2K -> QHD_1440_2560
+                        VideoQualityTier.UHD_4K -> UHD_2160_3840
+                    }
+                }
+        }
+    }
 }
 
 enum class PreviewQuality(val displayName: String, val renderScale: Float) {
@@ -376,9 +415,9 @@ enum class PreviewQuality(val displayName: String, val renderScale: Float) {
 }
 
 data class ExportSettings(
-    val resolution: ResolutionPreset = ResolutionPreset.HD_720_1280,
+    val resolution: ResolutionPreset = ResolutionPreset.FHD_1080_1920,
     val fps: Int = 30,
-    val videoBitrateMbps: Float = 6f,
+    val videoBitrateMbps: Float = 12f,
     val audioBitrateKbps: Int = 128,
     val burnSubtitles: Boolean = true,
     val includeMusic: Boolean = true,

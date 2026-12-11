@@ -385,7 +385,7 @@ fun StudioViewport3D(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        HudBadge(text = "${resolution.aspectLabel} · ${previewQuality.displayName}")
+                        HudBadge(text = "${resolution.aspectLabel} · ${resolution.qualityTier.shortBadge}")
                         HudBadge(
                             text = if (isPlaying) "PLAY" else "READY",
                             dotColor = if (isPlaying) StudioSuccess else StudioAccentSecondary

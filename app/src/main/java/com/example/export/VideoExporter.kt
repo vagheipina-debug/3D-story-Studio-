@@ -70,6 +70,28 @@ class VideoExporter(
     private val audioEngine: AudioStudioEngine
 ) {
 
+    companion object {
+        fun checkDeviceSupports(width: Int, height: Int, fps: Int): Pair<Boolean, String> {
+            return try {
+                val codecs = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos
+                for (mime in listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)) {
+                    for (info in codecs) {
+                        if (!info.isEncoder) continue
+                        if (!info.supportedTypes.any { it.equals(mime, ignoreCase = true) }) continue
+                        val vc = info.getCapabilitiesForType(mime).videoCapabilities ?: continue
+                        if (vc.areSizeAndRateSupported(width, height, fps.toDouble())) {
+                            val label = if (mime == MediaFormat.MIMETYPE_VIDEO_HEVC) "H.265/HEVC" else "H.264/AVC"
+                            return true to "Supported via $label"
+                        }
+                    }
+                }
+                false to "Device encoder may cap below ${width}×${height} @ ${fps}fps"
+            } catch (_: Exception) {
+                true to "Hardware encoder check unavailable"
+            }
+        }
+    }
+
     suspend fun exportToMp4(
         project: StoryProject,
         settings: ExportSettings,
@@ -86,7 +108,7 @@ class VideoExporter(
             val safeName = settings.outputFileName
                 .replace(Regex("[^a-zA-Z0-9_-]"), "_")
                 .ifBlank { "story_reel" }
-            val outFile = File(exportsDir, "${safeName}_${System.currentTimeMillis() % 10000}.mp4")
+            val outFile = File(exportsDir, "${safeName}_${settings.resolution.qualityTier.shortBadge}_${System.currentTimeMillis() % 10000}.mp4")
 
             onProgress(ExportProgress(0.02f, "Mixing multi-track audio…", 0, totalFrames))
             val mixedPcm = audioEngine.mixTimelineToPcm(
@@ -97,15 +119,9 @@ class VideoExporter(
                 musicVolumeMultiplier = settings.musicVolume
             )
 
-            // Configure Video Encoder (H.264)
-            val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, (settings.videoBitrateMbps * 1_000_000f).toInt().coerceIn(1_500_000, 16_000_000))
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-            val videoEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            videoEncoder.configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            // Configure Video Encoder (try H.264 first, automatically fall back to H.265/HEVC for 2K/4K if needed)
+            val bitrateBps = (settings.videoBitrateMbps * 1_000_000f).toInt().coerceIn(1_500_000, 45_000_000)
+            val videoEncoder = createConfiguredVideoEncoder(width, height, fps, bitrateBps)
             val encoderInputSurface = videoEncoder.createInputSurface()
             videoEncoder.start()
 
@@ -304,6 +320,35 @@ class VideoExporter(
                 fileSizeBytes = outFile.length()
             )
         }
+    }
+
+    private fun createConfiguredVideoEncoder(width: Int, height: Int, fps: Int, bitrateBps: Int): MediaCodec {
+        val mimesToTry = if (width >= 2160 || height >= 2160) {
+            listOf(MediaFormat.MIMETYPE_VIDEO_AVC, MediaFormat.MIMETYPE_VIDEO_HEVC)
+        } else {
+            listOf(MediaFormat.MIMETYPE_VIDEO_AVC)
+        }
+        var lastError: Throwable? = null
+        for (mime in mimesToTry) {
+            var encoder: MediaCodec? = null
+            try {
+                val format = MediaFormat.createVideoFormat(mime, width, height).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
+                    setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                }
+                encoder = MediaCodec.createEncoderByType(mime)
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return encoder
+            } catch (t: Throwable) {
+                lastError = t
+                try { encoder?.release() } catch (_: Exception) {}
+            }
+        }
+        throw IllegalStateException(
+            "This device's hardware encoder does not support ${width}×${height} @ ${fps}fps. Try 1080p or 720p. (${lastError?.message ?: "Codec rejected"})"
+        )
     }
 
     suspend fun saveVideoToGallery(file: File): Result<String> = withContext(Dispatchers.IO) {

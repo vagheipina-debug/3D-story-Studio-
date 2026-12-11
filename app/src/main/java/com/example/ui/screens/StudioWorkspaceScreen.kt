@@ -305,8 +305,32 @@ private fun ViewportActionStrip(
             )
         }
         item {
+            val currentTier = project.exportSettings.resolution.qualityTier
             StudioSelectChip(
-                label = project.previewQuality.displayName,
+                label = "Video: ${currentTier.shortBadge}",
+                selected = currentTier == com.example.model.VideoQualityTier.UHD_4K,
+                accent = StudioAccentSecondary,
+                onClick = {
+                    val tiers = com.example.model.VideoQualityTier.entries
+                    val nextTier = tiers[(currentTier.ordinal + 1) % tiers.size]
+                    val nextRes = com.example.model.ResolutionPreset.forAspectAndTier(
+                        project.exportSettings.resolution.aspectLabel,
+                        nextTier
+                    )
+                    viewModel.updateExportSettings(
+                        project.exportSettings.copy(
+                            resolution = nextRes,
+                            videoBitrateMbps = nextTier.recommendedBitrateMbps
+                        )
+                    )
+                    viewModel.showToast("Video output quality set to ${nextTier.label} (${nextRes.width}×${nextRes.height})")
+                },
+                modifier = Modifier.testTag("viewport_video_quality_chip")
+            )
+        }
+        item {
+            StudioSelectChip(
+                label = "Preview: ${project.previewQuality.displayName}",
                 selected = false,
                 onClick = {
                     val next = (project.previewQuality.ordinal + 1) % PreviewQuality.entries.size

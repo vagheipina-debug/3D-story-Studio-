@@ -322,34 +322,96 @@ fun VideoExportScreen(
             }
         }
 
-        // Resolution & Aspect Ratio
+        // Video Quality Changer (HD 720p -> Full HD 1080p -> 2K QHD -> 4K UHD) & Aspect Ratio
         item {
+            val (deviceSupported, supportNote) = remember(settings.resolution, settings.fps) {
+                com.example.export.VideoExporter.checkDeviceSupports(
+                    settings.resolution.width,
+                    settings.resolution.height,
+                    settings.fps
+                )
+            }
+            val estMb = ((settings.videoBitrateMbps * 1000f + settings.audioBitrateKbps) * project.totalDurationSec) / (8f * 1024f)
+
             StudioPanel {
-                Text("Resolution & Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
-                Spacer(Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ResolutionPreset.entries.forEach { res ->
-                        val selected = settings.resolution == res
+                StudioSectionTitle(
+                    title = "Video Quality (HD → 4K UHD)",
+                    subtitle = "${settings.resolution.width} × ${settings.resolution.height} · Est. ~${"%.1f".format(estMb)} MB",
+                    trailing = {
                         Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { viewModel.updateExportSettings(settings.copy(resolution = res)) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) StudioAccentPrimary.copy(alpha = 0.2f) else StudioElevatedPanel,
-                            border = BorderStroke(1.dp, if (selected) StudioAccentPrimary else StudioBorder)
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (settings.resolution.qualityTier == com.example.model.VideoQualityTier.UHD_4K) {
+                                StudioAccentSecondary.copy(alpha = 0.25f)
+                            } else {
+                                StudioAccentPrimary.copy(alpha = 0.2f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (settings.resolution.qualityTier == com.example.model.VideoQualityTier.UHD_4K) StudioAccentSecondary else StudioAccentPrimary
+                            )
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(res.displayName, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
-                                Text(res.aspectLabel, style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily), color = StudioAccentPrimary)
-                            }
+                            Text(
+                                text = settings.resolution.qualityTier.shortBadge,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold),
+                                color = StudioTextPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
                         }
                     }
+                )
+                Spacer(Modifier.height(10.dp))
+
+                // 4-Step Quality Tier Selector: 720p HD | 1080p FHD | 2K QHD | 4K UHD
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    com.example.model.VideoQualityTier.entries.forEach { tier ->
+                        val isSelected = settings.resolution.qualityTier == tier
+                        StudioSelectChip(
+                            label = tier.shortBadge,
+                            selected = isSelected,
+                            accent = if (tier == com.example.model.VideoQualityTier.UHD_4K) StudioAccentSecondary else StudioAccentPrimary,
+                            onClick = {
+                                val nextRes = ResolutionPreset.forAspectAndTier(settings.resolution.aspectLabel, tier)
+                                viewModel.updateExportSettings(
+                                    settings.copy(
+                                        resolution = nextRes,
+                                        videoBitrateMbps = tier.recommendedBitrateMbps
+                                    )
+                                )
+                            },
+                            modifier = Modifier.weight(1f).testTag("quality_tier_${tier.shortBadge.lowercase()}")
+                        )
+                    }
                 }
+
+                Spacer(Modifier.height(10.dp))
+                Text("Aspect Ratio", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf("9:16" to "9:16 Reels", "16:9" to "16:9 YouTube", "1:1" to "1:1 Square").forEach { (aspect, label) ->
+                        val isSelected = settings.resolution.aspectLabel == aspect
+                        StudioSelectChip(
+                            label = label,
+                            selected = isSelected,
+                            onClick = {
+                                val nextRes = ResolutionPreset.forAspectAndTier(aspect, settings.resolution.qualityTier)
+                                viewModel.updateExportSettings(
+                                    settings.copy(
+                                        resolution = nextRes,
+                                        videoBitrateMbps = nextRes.qualityTier.recommendedBitrateMbps
+                                    )
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = supportNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (deviceSupported) StudioSuccess else StudioError
+                )
             }
         }
 
@@ -372,7 +434,7 @@ fun VideoExportScreen(
                 StudioSliderRow(
                     label = "Video Bitrate",
                     value = settings.videoBitrateMbps,
-                    valueRange = 2f..12f,
+                    valueRange = 2f..45f,
                     onValueChange = { viewModel.updateExportSettings(settings.copy(videoBitrateMbps = it)) },
                     valueDisplay = "${"%.1f".format(settings.videoBitrateMbps)} Mbps"
                 )
