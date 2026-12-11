@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">3D Story Studio</string>
+    <string name="dashboard_welcome_title">Welcome to your Studio</string>
+    <string name="dashboard_welcome_subtitle">Turn your stories into cinematic 3D experiences.</string>
+    <string name="action_new_project">New Project</string>
+    <string name="action_import_project">Import Project</string>
+    <string name="action_save">Save</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_redo">Redo</string>
+    <string name="action_preview">Preview</string>
+    <string name="action_export">Export</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_duplicate">Duplicate</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_confirm">Confirm</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_studio">3D Studio</string>
+    <string name="nav_characters">Characters</string>
+    <string name="nav_scenes">Scenes</string>
+    <string name="nav_script">Script</string>
+    <string name="nav_timeline">Timeline</string>
+    <string name="nav_audio">Audio</string>
+    <string name="nav_export">Export</string>
+    <string name="nav_settings">Settings</string>
+    <string name="status_saving">Saving…</string>
+    <string name="status_saved">Saved</string>
+    <string name="status_save_failed">Save failed</string>
+    <string name="lipsync_disclaimer">Amplitude-based mouth approximation — responds to voice volume, not phoneme recognition.</string>
+    <string name="export_capability_note">Export uses on-device hardware H.264/AAC encoding; supported resolutions and frame rates depend on device capabilities.</string>
+    <string name="empty_projects_title">Your 3D Production Desk is Ready</string>
+    <string name="empty_projects_subtitle">Start from a quick-start story template or create a blank 3D project to direct scenes, animate characters, and export vertical Reels.</string>
+</resources>

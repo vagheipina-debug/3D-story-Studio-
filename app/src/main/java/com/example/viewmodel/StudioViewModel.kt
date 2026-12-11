@@ -1,0 +1,814 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioStudioEngine
+import com.example.data.ProjectRepository
+import com.example.data.SampleProjectFactory
+import com.example.engine3d.EvaluatedSceneFrame
+import com.example.engine3d.SceneEvaluator
+import com.example.export.ExportProgress
+import com.example.export.ExportResultInfo
+import com.example.export.VideoExporter
+import com.example.model.AudioAsset
+import com.example.model.AudioCategory
+import com.example.model.CameraConfig
+import com.example.model.CameraMovement
+import com.example.model.CameraPreset
+import com.example.model.CharacterPresetType
+import com.example.model.CharacterProfile
+import com.example.model.EnvironmentPreset
+import com.example.model.ExportSettings
+import com.example.model.LanguageVersion
+import com.example.model.LightingConfig
+import com.example.model.LightingPreset
+import com.example.model.LipSyncSettings
+import com.example.model.PreviewQuality
+import com.example.model.PropType
+import com.example.model.SceneProp
+import com.example.model.ScriptDiagnostic
+import com.example.model.StoryProject
+import com.example.model.SubtitleStyle
+import com.example.model.TimelineEvent
+import com.example.model.TrackType
+import com.example.script.ScriptEngine
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+
+enum class StudioDestination(val label: String) {
+    DASHBOARD("Dashboard"),
+    STUDIO("3D Studio"),
+    SCENES("Scenes"),
+    CHARACTERS("Characters"),
+    SCRIPT("Script"),
+    TIMELINE("Timeline"),
+    AUDIO("Audio"),
+    EXPORT("Export"),
+    SETTINGS("Settings")
+}
+
+enum class SaveStatus {
+    SAVED,
+    SAVING,
+    FAILED
+}
+
+data class StudioUiState(
+    val projects: List<StoryProject> = emptyList(),
+    val activeProject: StoryProject? = null,
+    val destination: StudioDestination = StudioDestination.DASHBOARD,
+    val isLoading: Boolean = true,
+    val playbackTimeSec: Float = 0f,
+    val isPlaying: Boolean = false,
+    val playbackSpeed: Float = 1f,
+    val selectedCharacterId: String? = null,
+    val selectedPropId: String? = null,
+    val selectedEventId: String? = null,
+    val selectedAudioId: String? = null,
+    val showGrid: Boolean = true,
+    val showSafeArea: Boolean = true,
+    val fullscreenViewport: Boolean = false,
+    val manualCameraOverride: Boolean = false,
+    val diagnostics: List<ScriptDiagnostic> = emptyList(),
+    val saveStatus: SaveStatus = SaveStatus.SAVED,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val toastMessage: String? = null,
+    val isRecordingAudio: Boolean = false,
+    val recordingMicLevel: Float = 0f,
+    val isExporting: Boolean = false,
+    val exportProgress: ExportProgress? = null,
+    val lastExportResult: ExportResultInfo? = null,
+    val exportError: String? = null,
+    val lastBackupFile: File? = null
+)
+
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+
+    val audioEngine = AudioStudioEngine(application)
+    private val repository = ProjectRepository(application, audioEngine)
+    private val videoExporter = VideoExporter(application, audioEngine)
+
+    private val _uiState = MutableStateFlow(StudioUiState())
+    val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+
+    private val undoStack = ArrayDeque<StoryProject>()
+    private val redoStack = ArrayDeque<StoryProject>()
+
+    private var playbackJob: Job? = null
+    private var autoSaveJob: Job? = null
+    private var exportJob: Job? = null
+    private var toastJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            repository.initializeSampleProjectIfEmpty()
+            repository.allProjects.collect { list ->
+                val currentActive = _uiState.value.activeProject
+                val refreshedActive = currentActive?.let { cur ->
+                    list.firstOrNull { it.id == cur.id } ?: cur
+                }
+                _uiState.update {
+                    it.copy(
+                        projects = list,
+                        activeProject = refreshedActive,
+                        isLoading = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun evaluateCurrentFrame(): EvaluatedSceneFrame? {
+        val state = _uiState.value
+        val project = state.activeProject ?: return null
+        return SceneEvaluator.evaluate(
+            project = project,
+            timeSec = state.playbackTimeSec,
+            audioEngine = audioEngine,
+            selectedCharacterId = state.selectedCharacterId,
+            showGrid = state.showGrid,
+            manualCameraOverride = state.manualCameraOverride,
+            manualCamera = project.cameraConfig
+        )
+    }
+
+    fun navigateTo(dest: StudioDestination) {
+        if (dest == StudioDestination.DASHBOARD) {
+            pausePlayback()
+        }
+        _uiState.update { it.copy(destination = dest, fullscreenViewport = false) }
+    }
+
+    fun openProject(project: StoryProject) {
+        pausePlayback()
+        undoStack.clear()
+        redoStack.clear()
+        val compiled = ScriptEngine.compile(project.scriptText, project.characters, project.audioAssets)
+        val ready = if (project.timelineEvents.isEmpty()) project.copy(timelineEvents = compiled.events) else project
+        _uiState.update {
+            it.copy(
+                activeProject = ready,
+                destination = StudioDestination.STUDIO,
+                playbackTimeSec = 0f,
+                isPlaying = false,
+                selectedCharacterId = ready.characters.firstOrNull()?.id,
+                selectedPropId = ready.props.firstOrNull()?.id,
+                selectedEventId = ready.timelineEvents.firstOrNull()?.id,
+                selectedAudioId = ready.audioAssets.firstOrNull()?.id,
+                diagnostics = compiled.diagnostics,
+                canUndo = false,
+                canRedo = false,
+                manualCameraOverride = false,
+                lastExportResult = null,
+                exportError = null
+            )
+        }
+    }
+
+    fun createFromTemplate(templateId: String) {
+        viewModelScope.launch {
+            val created = repository.createFromTemplate(templateId)
+            openProject(created)
+            showToast("Created '${created.name}'")
+        }
+    }
+
+    fun duplicateProject(project: StoryProject) {
+        viewModelScope.launch {
+            val copy = repository.duplicateProject(project)
+            showToast("Duplicated '${copy.name}'")
+        }
+    }
+
+    fun renameProject(project: StoryProject, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val updated = repository.saveProject(project.copy(name = trimmed))
+            if (_uiState.value.activeProject?.id == updated.id) {
+                _uiState.update { it.copy(activeProject = updated) }
+            }
+            showToast("Renamed project to '$trimmed'")
+        }
+    }
+
+    fun deleteProject(project: StoryProject) {
+        viewModelScope.launch {
+            if (_uiState.value.activeProject?.id == project.id) {
+                pausePlayback()
+                _uiState.update { it.copy(activeProject = null, destination = StudioDestination.DASHBOARD) }
+            }
+            repository.deleteProject(project.id)
+            showToast("Deleted '${project.name}'")
+        }
+    }
+
+    fun exportProjectBackup() {
+        val project = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            val file = repository.exportProjectBackupJson(project)
+            _uiState.update { it.copy(lastBackupFile = file) }
+            showToast("Backup saved: ${file.name}")
+        }
+    }
+
+    fun importProjectBackup(uri: Uri) {
+        viewModelScope.launch {
+            repository.importProjectFromUri(uri).onSuccess { imported ->
+                openProject(imported)
+                showToast("Imported '${imported.name}'")
+            }.onFailure { err ->
+                showToast("Import failed: ${err.message ?: "Invalid file"}")
+            }
+        }
+    }
+
+    // --- State Mutation with Undo/Redo & Debounced Autosave ---
+
+    private fun updateActiveProject(recordUndo: Boolean = true, transform: (StoryProject) -> StoryProject) {
+        val current = _uiState.value.activeProject ?: return
+        val next = transform(current)
+        if (next == current) return
+        if (recordUndo) {
+            undoStack.addLast(current)
+            if (undoStack.size > 30) undoStack.removeFirst()
+            redoStack.clear()
+        }
+        _uiState.update {
+            it.copy(
+                activeProject = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                saveStatus = SaveStatus.SAVING
+            )
+        }
+        scheduleAutosave(next)
+    }
+
+    private fun scheduleAutosave(project: StoryProject) {
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(450L)
+            runCatching { repository.saveProject(project) }
+                .onSuccess { _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) } }
+                .onFailure { _uiState.update { it.copy(saveStatus = SaveStatus.FAILED) } }
+        }
+    }
+
+    fun saveNow() {
+        val project = _uiState.value.activeProject ?: return
+        autoSaveJob?.cancel()
+        viewModelScope.launch {
+            _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
+            runCatching { repository.saveProject(project) }
+                .onSuccess {
+                    _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
+                    showToast("Project saved")
+                }
+                .onFailure {
+                    _uiState.update { it.copy(saveStatus = SaveStatus.FAILED) }
+                    showToast("Failed to save project")
+                }
+        }
+    }
+
+    fun undo() {
+        val current = _uiState.value.activeProject ?: return
+        val prev = undoStack.removeLastOrNull() ?: return
+        redoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                activeProject = prev,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        scheduleAutosave(prev)
+        showToast("Undid last change")
+    }
+
+    fun redo() {
+        val current = _uiState.value.activeProject ?: return
+        val next = redoStack.removeLastOrNull() ?: return
+        undoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                activeProject = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        scheduleAutosave(next)
+        showToast("Redid change")
+    }
+
+    // --- Playback Controls ---
+
+    fun togglePlayPause() {
+        if (_uiState.value.isPlaying) pausePlayback() else startPlayback()
+    }
+
+    fun startPlayback() {
+        val project = _uiState.value.activeProject ?: return
+        val total = project.totalDurationSec
+        val startFrom = if (_uiState.value.playbackTimeSec >= total - 0.08f) 0f else _uiState.value.playbackTimeSec
+        _uiState.update { it.copy(isPlaying = true, playbackTimeSec = startFrom, manualCameraOverride = false) }
+        audioEngine.startTimelineAudioPlayback(viewModelScope, project, startFrom)
+
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
+            var lastNs = System.nanoTime()
+            while (isActive && _uiState.value.isPlaying) {
+                delay(16L)
+                val nowNs = System.nanoTime()
+                val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                lastNs = nowNs
+                val state = _uiState.value
+                val proj = state.activeProject ?: break
+                val nextT = state.playbackTimeSec + dt * state.playbackSpeed
+                if (nextT >= proj.totalDurationSec) {
+                    _uiState.update { it.copy(playbackTimeSec = proj.totalDurationSec, isPlaying = false) }
+                    audioEngine.stopPlayback()
+                    break
+                } else {
+                    _uiState.update { it.copy(playbackTimeSec = nextT) }
+                }
+            }
+        }
+    }
+
+    fun pausePlayback() {
+        playbackJob?.cancel()
+        playbackJob = null
+        audioEngine.stopPlayback()
+        _uiState.update { it.copy(isPlaying = false) }
+    }
+
+    fun stopPlayback() {
+        pausePlayback()
+        _uiState.update { it.copy(playbackTimeSec = 0f) }
+    }
+
+    fun seekTo(timeSec: Float) {
+        val total = _uiState.value.activeProject?.totalDurationSec ?: 10f
+        val clamped = timeSec.coerceIn(0f, total)
+        val wasPlaying = _uiState.value.isPlaying
+        if (wasPlaying) pausePlayback()
+        _uiState.update { it.copy(playbackTimeSec = clamped) }
+        if (wasPlaying) startPlayback()
+    }
+
+    fun stepFrame(deltaFrames: Int) {
+        val fps = _uiState.value.activeProject?.exportSettings?.fps ?: 30
+        seekTo(_uiState.value.playbackTimeSec + deltaFrames.toFloat() / fps)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        _uiState.update { it.copy(playbackSpeed = speed.coerceIn(0.25f, 2f)) }
+    }
+
+    // --- Viewport & Camera ---
+
+    fun toggleGrid() = _uiState.update { it.copy(showGrid = !it.showGrid) }
+    fun toggleSafeArea() = _uiState.update { it.copy(showSafeArea = !it.showSafeArea) }
+    fun toggleFullscreen() = _uiState.update { it.copy(fullscreenViewport = !it.fullscreenViewport) }
+
+    fun orbitCameraBy(deltaYaw: Float, deltaPitch: Float) {
+        _uiState.update { it.copy(manualCameraOverride = true) }
+        updateActiveProject(recordUndo = false) { p ->
+            p.copy(
+                cameraConfig = p.cameraConfig.copy(
+                    orbitYawDeg = (p.cameraConfig.orbitYawDeg - deltaYaw * 0.45f) % 360f,
+                    orbitPitchDeg = (p.cameraConfig.orbitPitchDeg + deltaPitch * 0.35f).coerceIn(-6f, 60f)
+                )
+            )
+        }
+    }
+
+    fun zoomCameraBy(scaleFactor: Float) {
+        _uiState.update { it.copy(manualCameraOverride = true) }
+        updateActiveProject(recordUndo = false) { p ->
+            p.copy(
+                cameraConfig = p.cameraConfig.copy(
+                    distance = (p.cameraConfig.distance / scaleFactor).coerceIn(2.2f, 20f)
+                )
+            )
+        }
+    }
+
+    fun updateCameraConfig(config: CameraConfig, overrideTimeline: Boolean = true) {
+        _uiState.update { it.copy(manualCameraOverride = overrideTimeline) }
+        updateActiveProject { it.copy(cameraConfig = config) }
+    }
+
+    fun useTimelineCamera() {
+        _uiState.update { it.copy(manualCameraOverride = false) }
+        showToast("Following timeline camera director")
+    }
+
+    fun addCameraKeyframeAtPlayhead(preset: CameraPreset, movement: CameraMovement, targetName: String?) {
+        val t = _uiState.value.playbackTimeSec
+        val label = if (targetName != null) "${preset.displayName} → $targetName" else preset.displayName
+        val newEvent = TimelineEvent(
+            trackType = TrackType.CAMERA,
+            label = label,
+            startTimeSec = t,
+            durationSec = 2.5f,
+            cameraPreset = preset,
+            cameraMovement = movement,
+            cameraTarget = targetName
+        )
+        updateActiveProject { p ->
+            p.copy(timelineEvents = (p.timelineEvents + newEvent).sortedBy { it.startTimeSec })
+        }
+        _uiState.update { it.copy(selectedEventId = newEvent.id, manualCameraOverride = false) }
+        showToast("Added camera keyframe at ${"%.1f".format(t)}s")
+    }
+
+    // --- Characters ---
+
+    fun selectCharacter(id: String?) = _uiState.update { it.copy(selectedCharacterId = id) }
+
+    fun addCharacterFromPreset(preset: CharacterPresetType) {
+        val count = (_uiState.value.activeProject?.characters?.size ?: 0) + 1
+        val newName = "${preset.displayName.uppercase()}_$count"
+        val offsetX = if (count % 2 == 0) 1.5f else -1.5f
+        val created = SampleProjectFactory.createCharacterFromPreset(preset, newName, x = offsetX, z = 0.5f)
+        updateActiveProject { it.copy(characters = it.characters + created) }
+        _uiState.update { it.copy(selectedCharacterId = created.id) }
+        showToast("Added character $newName")
+    }
+
+    fun updateCharacter(updated: CharacterProfile, recordUndo: Boolean = true) {
+        updateActiveProject(recordUndo = recordUndo) { p ->
+            p.copy(characters = p.characters.map { if (it.id == updated.id) updated else it })
+        }
+    }
+
+    fun duplicateCharacter(char: CharacterProfile) {
+        val copy = char.copy(
+            id = UUID.randomUUID().toString(),
+            name = "${char.name}_2",
+            x = char.x + 1.2f
+        )
+        updateActiveProject { it.copy(characters = it.characters + copy) }
+        _uiState.update { it.copy(selectedCharacterId = copy.id) }
+        showToast("Duplicated ${char.name}")
+    }
+
+    fun deleteCharacter(charId: String) {
+        updateActiveProject { p ->
+            val remaining = p.characters.filterNot { it.id == charId }
+            p.copy(characters = remaining)
+        }
+        _uiState.update { s ->
+            s.copy(selectedCharacterId = s.activeProject?.characters?.firstOrNull()?.id)
+        }
+        showToast("Removed character")
+    }
+
+    fun resetCharacterAppearance(char: CharacterProfile) {
+        val fresh = SampleProjectFactory.createCharacterFromPreset(
+            char.presetType, char.name, char.x, char.z, char.rotationY
+        ).copy(id = char.id, alias = char.alias)
+        updateCharacter(fresh)
+        showToast("Reset ${char.name} appearance")
+    }
+
+    // --- Environment & Props ---
+
+    fun selectEnvironment(env: EnvironmentPreset) {
+        val defaultLight = SceneEvaluator.lightingPresetDefaults(env.defaultLighting)
+        updateActiveProject { p ->
+            val updatedEvents = p.timelineEvents.mapIndexed { idx, ev ->
+                if (ev.trackType == TrackType.SCENE && idx == p.timelineEvents.indexOfFirst { it.trackType == TrackType.SCENE }) {
+                    ev.copy(environment = env, lighting = env.defaultLighting, label = "${env.displayName} (${env.defaultLighting.displayName})")
+                } else ev
+            }
+            p.copy(activeEnvironment = env, lighting = defaultLight, timelineEvents = updatedEvents)
+        }
+        showToast("Switched scene to ${env.displayName}")
+    }
+
+    fun selectLightingPreset(preset: LightingPreset) {
+        val cfg = SceneEvaluator.lightingPresetDefaults(preset)
+        updateActiveProject { it.copy(lighting = cfg) }
+    }
+
+    fun updateLighting(config: LightingConfig) {
+        updateActiveProject(recordUndo = false) { it.copy(lighting = config) }
+    }
+
+    fun selectProp(id: String?) = _uiState.update { it.copy(selectedPropId = id) }
+
+    fun addProp(type: PropType) {
+        val prop = SceneProp(
+            name = type.displayName,
+            type = type,
+            x = 0f,
+            y = 0f,
+            z = -1.2f,
+            colorHex = when (type) {
+                PropType.CAR_BLOCK -> "#E05A6D"
+                PropType.TREE -> "#3D995E"
+                PropType.FOUNTAIN -> "#8D96A6"
+                else -> "#8B6443"
+            }
+        )
+        updateActiveProject { it.copy(props = it.props + prop) }
+        _uiState.update { it.copy(selectedPropId = prop.id) }
+        showToast("Added ${type.displayName} to scene")
+    }
+
+    fun updateProp(prop: SceneProp) {
+        updateActiveProject(recordUndo = false) { p ->
+            p.copy(props = p.props.map { if (it.id == prop.id) prop else it })
+        }
+    }
+
+    fun deleteProp(propId: String) {
+        updateActiveProject { p -> p.copy(props = p.props.filterNot { it.id == propId }) }
+        _uiState.update { it.copy(selectedPropId = null) }
+    }
+
+    // --- Script Editor & Compilation ---
+
+    fun updateScriptText(newText: String) {
+        val project = _uiState.value.activeProject ?: return
+        val compiled = ScriptEngine.compile(newText, project.characters, project.audioAssets)
+        _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
+        updateActiveProject(recordUndo = false) { p ->
+            val updatedLangs = p.languageVersions.map {
+                if (it.code == p.activeLanguageCode) it.copy(scriptText = newText) else it
+            }
+            p.copy(scriptText = newText, languageVersions = updatedLangs)
+        }
+    }
+
+    fun compileScriptToTimeline() {
+        val project = _uiState.value.activeProject ?: return
+        val result = ScriptEngine.compile(project.scriptText, project.characters, project.audioAssets)
+        _uiState.update { it.copy(diagnostics = result.diagnostics) }
+        if (result.events.isNotEmpty()) {
+            updateActiveProject { p ->
+                val firstScene = result.events.firstOrNull { it.trackType == TrackType.SCENE }
+                p.copy(
+                    timelineEvents = result.events,
+                    activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
+                    lighting = firstScene?.lighting?.let { SceneEvaluator.lightingPresetDefaults(it) } ?: p.lighting
+                )
+            }
+        }
+        val msg = when {
+            result.errorCount > 0 -> "Compiled with ${result.errorCount} error(s), ${result.warningCount} warning(s)"
+            result.warningCount > 0 -> "Timeline compiled (${result.events.size} clips, ${result.warningCount} warning(s))"
+            else -> "Timeline compiled cleanly (${result.events.size} clips)"
+        }
+        showToast(msg)
+    }
+
+    fun switchLanguageVersion(langCode: String) {
+        val project = _uiState.value.activeProject ?: return
+        val target = project.languageVersions.firstOrNull { it.code == langCode } ?: return
+        val compiled = ScriptEngine.compile(target.scriptText, project.characters, project.audioAssets)
+        _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
+        updateActiveProject { p ->
+            p.copy(
+                activeLanguageCode = langCode,
+                scriptText = target.scriptText,
+                timelineEvents = compiled.events
+            )
+        }
+        showToast("Switched language track to ${target.displayName}")
+    }
+
+    fun addLanguageVersion(code: String, displayName: String) {
+        val project = _uiState.value.activeProject ?: return
+        if (project.languageVersions.any { it.code == code }) {
+            switchLanguageVersion(code)
+            return
+        }
+        val newLang = LanguageVersion(code, displayName, project.scriptText)
+        updateActiveProject { it.copy(languageVersions = it.languageVersions + newLang, activeLanguageCode = code) }
+        showToast("Added language version: $displayName")
+    }
+
+    // --- Timeline Editing ---
+
+    fun selectEvent(id: String?) = _uiState.update { it.copy(selectedEventId = id) }
+
+    fun updateTimelineEvent(updated: TimelineEvent) {
+        updateActiveProject { p ->
+            p.copy(
+                timelineEvents = p.timelineEvents
+                    .map { if (it.id == updated.id) updated else it }
+                    .sortedBy { it.startTimeSec }
+            )
+        }
+    }
+
+    fun splitSelectedEventAtPlayhead() {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        val ev = project.timelineEvents.firstOrNull { it.id == state.selectedEventId } ?: return
+        val t = state.playbackTimeSec
+        if (t <= ev.startTimeSec + 0.15f || t >= ev.endTimeSec - 0.15f) {
+            showToast("Move playhead inside the selected clip to split")
+            return
+        }
+        val firstHalf = ev.copy(durationSec = t - ev.startTimeSec)
+        val secondHalf = ev.copy(
+            id = UUID.randomUUID().toString(),
+            startTimeSec = t,
+            durationSec = ev.endTimeSec - t,
+            label = "${ev.label} (Part 2)"
+        )
+        updateActiveProject { p ->
+            p.copy(
+                timelineEvents = (p.timelineEvents.filterNot { it.id == ev.id } + firstHalf + secondHalf)
+                    .sortedBy { it.startTimeSec }
+            )
+        }
+        _uiState.update { it.copy(selectedEventId = secondHalf.id) }
+        showToast("Split clip at ${"%.2f".format(t)}s")
+    }
+
+    fun deleteTimelineEvent(eventId: String) {
+        updateActiveProject { p ->
+            p.copy(timelineEvents = p.timelineEvents.filterNot { it.id == eventId })
+        }
+        _uiState.update { it.copy(selectedEventId = null) }
+        showToast("Deleted timeline clip")
+    }
+
+    // --- Audio Studio & Lip-Sync ---
+
+    fun selectAudio(id: String?) = _uiState.update { it.copy(selectedAudioId = id) }
+
+    fun importAudioFile(uri: Uri, category: AudioCategory) {
+        viewModelScope.launch {
+            audioEngine.importAudioFromUri(uri, category).onSuccess { asset ->
+                updateActiveProject { p -> p.copy(audioAssets = p.audioAssets + asset) }
+                _uiState.update { it.copy(selectedAudioId = asset.id) }
+                showToast("Imported '${asset.fileName}' (${"%.1f".format(asset.durationSec)}s)")
+            }.onFailure { err ->
+                showToast("Audio import error: ${err.message ?: "Unsupported format"}")
+            }
+        }
+    }
+
+    fun toggleVoiceRecording() {
+        if (_uiState.value.isRecordingAudio) {
+            audioEngine.stopVoiceRecording()
+            _uiState.update { it.copy(isRecordingAudio = false, recordingMicLevel = 0f) }
+        } else {
+            pausePlayback()
+            _uiState.update { it.copy(isRecordingAudio = true) }
+            audioEngine.startVoiceRecording(
+                scope = viewModelScope,
+                onLevel = { lvl -> _uiState.update { it.copy(recordingMicLevel = lvl) } },
+                onComplete = { res ->
+                    _uiState.update { it.copy(isRecordingAudio = false, recordingMicLevel = 0f) }
+                    res.onSuccess { asset ->
+                        updateActiveProject { p -> p.copy(audioAssets = p.audioAssets + asset) }
+                        _uiState.update { it.copy(selectedAudioId = asset.id) }
+                        showToast("Recorded '${asset.fileName}' (${"%.1f".format(asset.durationSec)}s)")
+                    }.onFailure { err ->
+                        showToast("Recording failed: ${err.message ?: "Mic unavailable"}")
+                    }
+                }
+            )
+        }
+    }
+
+    fun previewAudioAsset(asset: AudioAsset) {
+        audioEngine.previewAudioAsset(viewModelScope, asset)
+    }
+
+    fun stopAudioPreview() {
+        audioEngine.stopPlayback()
+    }
+
+    fun updateAudioAsset(updated: AudioAsset) {
+        updateActiveProject { p ->
+            p.copy(audioAssets = p.audioAssets.map { if (it.id == updated.id) updated else it })
+        }
+    }
+
+    fun deleteAudioAsset(assetId: String) {
+        updateActiveProject { p ->
+            p.copy(audioAssets = p.audioAssets.filterNot { it.id == assetId })
+        }
+        _uiState.update { it.copy(selectedAudioId = null) }
+        showToast("Removed audio clip")
+    }
+
+    fun updateLipSyncSettings(settings: LipSyncSettings) {
+        updateActiveProject(recordUndo = false) { it.copy(lipSyncSettings = settings) }
+    }
+
+    // --- Subtitles & Studio Settings ---
+
+    fun updateSubtitleStyle(style: SubtitleStyle) {
+        updateActiveProject(recordUndo = false) { it.copy(subtitleStyle = style) }
+    }
+
+    fun setPreviewQuality(quality: PreviewQuality) {
+        updateActiveProject(recordUndo = false) { it.copy(previewQuality = quality) }
+    }
+
+    fun toggleShadows() {
+        updateActiveProject(recordUndo = false) { it.copy(shadowsEnabled = !it.shadowsEnabled) }
+    }
+
+    // --- Real MP4 Video Export ---
+
+    fun updateExportSettings(settings: ExportSettings) {
+        updateActiveProject(recordUndo = false) { it.copy(exportSettings = settings) }
+    }
+
+    fun startVideoExport() {
+        val project = _uiState.value.activeProject ?: return
+        if (_uiState.value.isExporting) return
+        pausePlayback()
+        _uiState.update {
+            it.copy(
+                isExporting = true,
+                exportProgress = ExportProgress(0.01f, "Initializing H.264 & AAC encoders…"),
+                lastExportResult = null,
+                exportError = null
+            )
+        }
+        exportJob = viewModelScope.launch {
+            val res = videoExporter.exportToMp4(
+                project = project,
+                settings = project.exportSettings,
+                onProgress = { prog -> _uiState.update { it.copy(exportProgress = prog) } }
+            )
+            res.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        lastExportResult = info,
+                        exportProgress = ExportProgress(1f, "Export complete!", info.fps, info.fps)
+                    )
+                }
+                showToast("MP4 exported (${info.width}×${info.height})")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        exportError = err.message ?: "Export cancelled or unsupported on this encoder."
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelVideoExport() {
+        exportJob?.cancel()
+        exportJob = null
+        _uiState.update {
+            it.copy(
+                isExporting = false,
+                exportProgress = null,
+                exportError = "Export cancelled by user."
+            )
+        }
+    }
+
+    fun saveLastExportToGallery() {
+        val file = _uiState.value.lastExportResult?.outputFile ?: return
+        viewModelScope.launch {
+            videoExporter.saveVideoToGallery(file)
+                .onSuccess { msg -> showToast(msg) }
+                .onFailure { err -> showToast("Gallery save failed: ${err.message}") }
+        }
+    }
+
+    fun showToast(message: String) {
+        toastJob?.cancel()
+        _uiState.update { it.copy(toastMessage = message) }
+        toastJob = viewModelScope.launch {
+            delay(2800L)
+            _uiState.update { it.copy(toastMessage = null) }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        audioEngine.stopPlayback()
+        audioEngine.stopVoiceRecording()
+    }
+}

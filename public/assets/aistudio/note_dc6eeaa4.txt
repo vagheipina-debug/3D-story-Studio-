@@ -1,0 +1,1135 @@
+PROJECT: 3D STORY STUDIO — Professional 3D Machinima & Reels Creator
+
+1. ROLE AND OBJECTIVE
+
+Act as a senior Three.js developer, 3D animation engineer, UI/UX designer, audio engineer, and video-rendering specialist.
+
+Build a complete, mobile-first web application called 3D Story Studio.
+
+The application must allow users to create animated 3D storytelling videos for Instagram Reels, YouTube Shorts, and other vertical video platforms.
+
+The user supplies:
+
+- Their own written script.
+- Their own recorded character dialogues.
+- Their own sound effects.
+- Their own background music.
+- Their preferred characters and environments.
+
+The application automatically interprets the script, creates a sequence of 3D scenes, animates the characters, moves the virtual cameras, synchronizes recorded dialogue, displays subtitles, and renders the final video.
+
+IMPORTANT REQUIREMENTS
+
+- Do NOT use generative AI to write scripts.
+- Do NOT use AI to generate video frames.
+- Do NOT use AI to generate character voices.
+- Do NOT use AI to generate environments.
+- Do NOT use AI to animate characters.
+- All 3D scenes must be rendered using Three.js.
+- All character movements must use deterministic animation systems.
+- All dialogue must use user-uploaded recordings.
+- All subtitles must come from the user's script.
+- The user must have complete creative control.
+
+The application must be a functional production tool, not a static demonstration.
+
+---
+
+2. TECHNOLOGY STACK
+
+Use the following technologies:
+
+Frontend
+
+- HTML5
+- CSS3
+- JavaScript ES Modules
+- Responsive design
+- Three.js
+- WebGL
+
+3D Engine
+
+- Three.js
+- Procedural 3D geometry for the MVP.
+- Modular character rig system.
+- AnimationMixer or a custom animation controller.
+- PerspectiveCamera.
+- Lighting and shadow systems.
+
+Audio
+
+- Web Audio API.
+- AudioContext.
+- AudioBuffer.
+- AnalyserNode.
+- GainNode.
+- Audio mixing and scheduling.
+
+Video Rendering
+
+- Canvas.captureStream().
+- MediaRecorder.
+- Web Audio API audio destination stream.
+- WebCodecs where supported and appropriate as an advanced export option.
+
+Storage
+
+- IndexedDB for large project assets and audio files.
+- LocalStorage for lightweight preferences.
+- JSON for project configuration and scene data.
+
+Architecture
+
+Use modular JavaScript files. Do not place the entire application in one enormous JavaScript file.
+
+Suggested structure:
+
+/src
+/core
+App.js
+ProjectManager.js
+EventBus.js
+AssetManager.js
+
+/3d
+SceneManager.js
+CameraDirector.js
+LightingManager.js
+EnvironmentManager.js
+RenderManager.js
+
+/characters
+CharacterFactory.js
+CharacterManager.js
+CharacterRig.js
+AnimationController.js
+ExpressionController.js
+LipSyncController.js
+
+/script
+ScriptEditor.js
+ScriptParser.js
+ScriptValidator.js
+TimelineCompiler.js
+
+/audio
+AudioManager.js
+AudioMixer.js
+AudioScheduler.js
+WaveformRenderer.js
+
+/subtitles
+SubtitleManager.js
+SubtitleRenderer.js
+
+/timeline
+TimelineManager.js
+TrackManager.js
+PlaybackController.js
+
+/export
+VideoExporter.js
+ExportSettings.js
+
+/ui
+Dashboard.js
+Viewport.js
+CharacterPanel.js
+ScenePanel.js
+TimelinePanel.js
+AudioPanel.js
+SettingsPanel.js
+
+/utils
+FileUtils.js
+TimeUtils.js
+Validation.js
+
+/assets
+/characters
+/environments
+/props
+/animations
+/fonts
+/sounds
+
+/index.html
+/styles.css
+/main.js
+
+You may adjust this structure when necessary, but preserve separation between rendering, editing, audio, parsing, and export.
+
+---
+
+3. PROFESSIONAL USER INTERFACE
+
+Design a premium dark-themed interface inspired by professional video editing and 3D animation software.
+
+Design direction
+
+- Dark charcoal background.
+- Professional slate panels.
+- Blue or violet accent color.
+- Rounded but restrained controls.
+- Clean typography.
+- Smooth transitions.
+- Clear visual hierarchy.
+- Touch-friendly controls.
+- No unnecessary decorative elements.
+
+Main Navigation
+
+Create the following sections:
+
+1. Dashboard
+2. New Project
+3. 3D Studio
+4. Character Library
+5. Scene Library
+6. Audio Library
+7. Project Library
+8. Settings
+
+Main Studio Layout
+
+The main editor must contain:
+
+A. Top Toolbar
+
+- Project name.
+- Save project.
+- Undo.
+- Redo.
+- Settings.
+- Preview.
+- Export video.
+
+B. 3D Viewport
+
+- Live 3D scene preview.
+- 9:16 vertical frame.
+- Camera controls.
+- Character selection.
+- Scene selection.
+- Fullscreen preview.
+- Grid and safe-area overlays.
+- Quality selector.
+
+C. Left Asset Panel
+
+- Characters.
+- Environments.
+- Props.
+- Animations.
+- Audio.
+- Saved presets.
+
+D. Right Inspector Panel
+Show editable properties for the currently selected object.
+
+For characters:
+
+- Name.
+- Position.
+- Rotation.
+- Scale.
+- Outfit.
+- Color.
+- Expression.
+- Current animation.
+- Animation speed.
+
+For cameras:
+
+- Position.
+- Rotation.
+- Zoom.
+- Field of view.
+- Target character.
+
+For scenes:
+
+- Environment.
+- Lighting.
+- Weather preset.
+- Background elements.
+
+E. Bottom Timeline
+
+- Scene track.
+- Camera track.
+- Character tracks.
+- Dialogue tracks.
+- Sound effect tracks.
+- Music track.
+- Subtitle track.
+
+Mobile Layout
+
+The application must be optimized for Android phones and tablets.
+
+On smaller screens:
+
+- Use collapsible side panels.
+- Keep the viewport visible.
+- Use bottom navigation.
+- Provide horizontally scrollable timeline tracks.
+- Make editing controls touch-friendly.
+- Support pinch zoom and timeline scrolling.
+- Avoid tiny buttons and overlapping panels.
+
+Desktop and mobile must use the same project format.
+
+---
+
+4. 3D ENVIRONMENT BUILDER
+
+Create a stylized blocky 3D world inspired by voxel and Roblox-like visual design.
+
+Do not copy copyrighted character designs or assets.
+
+Initial environments
+
+Build the following reusable environment presets:
+
+1. Town Square.
+2. City Street.
+3. School.
+4. Police Station.
+5. Mansion.
+6. Office.
+7. Indoor Room.
+8. Shop.
+9. Park.
+10. Custom Empty Environment.
+
+Environment features
+
+Each environment should support:
+
+- Buildings.
+- Roads.
+- Sidewalks.
+- Trees.
+- Streetlights.
+- Benches.
+- Doors and windows.
+- Signs.
+- Basic furniture.
+- Custom props.
+
+Lighting presets
+
+- Day.
+- Sunset.
+- Night.
+- Overcast.
+- Indoor.
+
+Allow adjustment of:
+
+- Ambient light.
+- Directional light.
+- Shadow intensity.
+- Fog.
+- Background color.
+
+Environment Editor
+
+Users should be able to:
+
+- Select an environment.
+- Add and remove objects.
+- Move objects.
+- Rotate objects.
+- Scale objects.
+- Save custom environments.
+- Duplicate environments.
+
+The MVP must include one complete Town Square environment.
+
+---
+
+5. CHARACTER CREATOR STUDIO
+
+Build a modular blocky character creation system.
+
+Character body
+
+Create editable:
+
+- Head.
+- Torso.
+- Left and right arms.
+- Left and right legs.
+- Hands.
+- Feet.
+
+Customization
+
+Allow users to customize:
+
+- Skin/fur color.
+- Hair.
+- Eyes.
+- Eyebrows.
+- Face.
+- Shirt.
+- Pants.
+- Shoes.
+- Accessories.
+- Body proportions within the rig's supported limits.
+
+Character presets
+
+Include:
+
+- Male character.
+- Female character.
+- Business character.
+- Student character.
+- Police character.
+- Villager character.
+- Custom character.
+
+These are editable starting presets, not fixed characters.
+
+Character management
+
+Every character must have:
+
+- Unique ID.
+- Character name.
+- Model data.
+- Default animation.
+- Animation settings.
+- Expression settings.
+- Saved appearance.
+
+Allow:
+
+- Create character.
+- Duplicate character.
+- Rename character.
+- Edit character.
+- Delete character.
+- Save character.
+- Import/export character presets.
+
+Character animation system
+
+Create reusable animation states:
+
+- Idle.
+- Walk.
+- Run.
+- Talk.
+- Happy.
+- Angry.
+- Sad.
+- Shocked.
+- Confused.
+- Pointing.
+- Waving.
+- Sitting.
+- Standing.
+- Custom gesture.
+
+Animations must blend smoothly rather than abruptly switching between poses.
+
+Allow animation speed and duration adjustments.
+
+The MVP must support at least two fully animated characters.
+
+---
+
+6. SCRIPT-AS-DIRECTION SYSTEM
+
+This is the main feature of the application.
+
+Create an advanced script editor that converts structured text into a visual animation timeline.
+
+Script syntax
+
+Use English stage directions inside square brackets and dialogue inside quotation marks.
+
+Example:
+
+[SCENE: Town Square, Sunset]
+
+[CAM: Wide]
+
+[SHERU, idle]
+
+[CAM: Medium, target=SHERU]
+
+[SHERU, confident | audio: sheru_01.mp3]: "इस शहर का असली बॉस कौन है?"
+
+[RAJU, shocked | audio: raju_01.mp3]: "आप ही हैं शेरू भाई!"
+
+[SFX: gasp.mp3]
+
+[CAM: Close-up, target=SHERU]
+
+[SHERU, angry | audio: sheru_02.mp3]: "यह बात हमेशा याद रखना!"
+
+[SCENE: City Street, Night]
+
+Supported commands
+
+SCENE:
+Changes the environment and lighting.
+
+CAM:
+Controls camera framing and movement.
+
+CHARACTER:
+Controls character position and properties.
+
+ANIMATION:
+Triggers an animation.
+
+EXPRESSION:
+Changes facial expression.
+
+SFX:
+Plays a sound effect.
+
+MUSIC:
+Adds background music.
+
+SUBTITLE:
+Controls subtitle text and timing.
+
+WAIT:
+Creates a pause in the sequence.
+
+TRANSITION:
+Changes scenes using a visual transition.
+
+Example extended syntax
+
+[SHERU, walk, position=(2,0,3)]
+
+[SHERU, happy, duration=2s]
+
+[CAM: Tracking, target=SHERU, duration=3s]
+
+[WAIT: 1.5s]
+
+[TRANSITION: Fade, duration=1s]
+
+Support:
+
+- Hindi.
+- English.
+- Hinglish.
+- Gujarati.
+- Unicode text.
+- Multiple dialogue lines.
+- Character aliases.
+
+Parser requirements
+
+The parser must:
+
+1. Read the complete script.
+2. Identify scene commands.
+3. Identify camera commands.
+4. Identify character names.
+5. Identify character actions.
+6. Identify audio filenames.
+7. Identify sound effects.
+8. Identify subtitle text.
+9. Convert commands into structured events.
+10. Generate an editable timeline.
+
+Create a proper parser rather than relying only on regular expressions.
+
+Script validation
+
+Display clear errors for:
+
+- Unknown character names.
+- Missing audio files.
+- Invalid animation names.
+- Incorrect syntax.
+- Missing closing quotation marks.
+- Invalid camera targets.
+- Unsupported commands.
+
+Show line numbers and allow the user to jump directly to errors.
+
+Never silently ignore an invalid command.
+
+Timing system
+
+Support:
+
+- Automatic sequential timing.
+- Explicit start timestamps.
+- Explicit durations.
+- Wait commands.
+- Overlapping sound effects.
+- Simultaneous character actions.
+
+Use the audio duration to determine the default duration of a dialogue event.
+
+Allow manual correction of all event timings.
+
+IMPORTANT: The same script must produce repeatable results when compiled with the same project assets and settings.
+
+---
+
+7. CINEMATIC CAMERA DIRECTOR
+
+Create a camera direction system that interprets script commands.
+
+Camera presets
+
+- Extreme Wide.
+- Wide.
+- Medium.
+- Medium Close-up.
+- Close-up.
+- Extreme Close-up.
+- Over-the-Shoulder.
+- Point of View.
+- Tracking Shot.
+- Establishing Shot.
+
+Camera movements
+
+- Zoom In.
+- Zoom Out.
+- Pan Left.
+- Pan Right.
+- Tilt Up.
+- Tilt Down.
+- Orbit.
+- Follow Character.
+- Dolly In.
+- Dolly Out.
+- Static Camera.
+
+Advanced controls
+
+Allow users to:
+
+- Select a target character.
+- Set camera position.
+- Set camera rotation.
+- Adjust field of view.
+- Set movement duration.
+- Adjust movement speed.
+- Add keyframes.
+- Save camera presets.
+
+Add smooth interpolation between camera keyframes.
+
+The camera must not jump unexpectedly between positions.
+
+---
+
+8. AUDIO AND LIP-SYNC STUDIO
+
+The application must use user-uploaded recordings.
+
+Audio upload
+
+Support:
+
+- MP3.
+- WAV.
+- Other formats only where browser decoding supports them.
+
+Create an audio asset library.
+
+Allow users to:
+
+- Upload multiple recordings.
+- Preview audio.
+- Rename audio files.
+- Assign audio to characters.
+- Replace audio.
+- Delete audio.
+- Set volume.
+- Set playback speed.
+- Adjust start time.
+- Trim audio clips.
+
+Audio synchronization
+
+Use the Web Audio API.
+
+Create:
+
+- AudioBuffer loading.
+- Audio playback scheduler.
+- GainNode mixing.
+- AnalyserNode amplitude analysis.
+- Audio track management.
+
+Lip-sync
+
+Use audio amplitude analysis to animate the character's mouth.
+
+The mouth should:
+
+- Open during louder speech.
+- Close during silence.
+- Change opening intensity according to amplitude.
+- Include adjustable sensitivity.
+- Avoid unnecessary mouth movement during silence.
+
+Support a simple approximate speech-viseme system as an optional extension, using manually supplied timing or phoneme data.
+
+IMPORTANT:
+Amplitude-based lip-sync is an approximation. It is not accurate phoneme-level lip-sync, and must not be advertised as such.
+
+Audio mixing
+
+Support:
+
+- Multiple voice tracks.
+- Multiple sound effects.
+- Background music.
+- Individual volume controls.
+- Fade in.
+- Fade out.
+- Audio trimming.
+- Mute and solo.
+- Track synchronization.
+
+All audio must remain synchronized with the video during preview and export.
+
+---
+
+9. MULTI-LANGUAGE SUBTITLE SYSTEM
+
+Build a professional subtitle editor.
+
+Supported languages
+
+- Hindi.
+- English.
+- Hinglish.
+- Gujarati.
+- Other Unicode languages.
+
+Typography
+
+Use:
+
+- Noto Sans.
+- Noto Sans Devanagari.
+- Noto Sans Gujarati.
+
+Provide font fallbacks.
+
+Subtitle customization
+
+Allow:
+
+- Font selection.
+- Font size.
+- Text color.
+- Background color.
+- Outline.
+- Shadow.
+- Alignment.
+- Position.
+- Maximum line width.
+- Line spacing.
+
+Subtitle timing
+
+Automatically create subtitle events from dialogue.
+
+Allow users to:
+
+- Edit subtitle text.
+- Change start and end times.
+- Split subtitles.
+- Merge subtitles.
+- Hide subtitles.
+- Preview subtitles.
+
+Language versions
+
+Allow multiple subtitle and audio versions for the same visual timeline.
+
+For example:
+
+- Hindi audio + Hindi subtitles.
+- English audio + English subtitles.
+- Hinglish audio + Hinglish subtitles.
+
+The scene, camera, and animation timeline should remain reusable between language versions.
+
+---
+
+10. PROFESSIONAL TIMELINE EDITOR
+
+Build a visual multi-track timeline.
+
+Tracks
+
+1. Scene.
+2. Camera.
+3. Character 1.
+4. Character 2.
+5. Additional character tracks.
+6. Voice/dialogue.
+7. Sound effects.
+8. Background music.
+9. Subtitles.
+
+Timeline controls
+
+- Play.
+- Pause.
+- Stop.
+- Frame stepping.
+- Seek.
+- Zoom in.
+- Zoom out.
+- Drag and drop clips.
+- Trim clips.
+- Move clips.
+- Split clips.
+- Delete clips.
+- Snap to events.
+- Add keyframes.
+
+Display:
+
+- Current time.
+- Total duration.
+- Playhead.
+- Audio waveforms.
+- Clip boundaries.
+- Selected event information.
+
+All script-generated events must remain editable after compilation.
+
+Changes made to the timeline should update the project data.
+
+---
+
+11. VIDEO PREVIEW AND EXPORT
+
+The application is designed primarily for vertical video.
+
+Output presets
+
+- 9:16 — 1080 × 1920.
+- 9:16 — 720 × 1280.
+- 16:9 — 1920 × 1080.
+- 1:1 — 1080 × 1080.
+
+Preview
+
+Include:
+
+- Live Three.js preview.
+- Play/Pause.
+- Seek bar.
+- Current time.
+- Playback speed.
+- Fullscreen.
+- Quality settings.
+
+Export settings
+
+Allow:
+
+- Resolution.
+- Frame rate: 24, 30, or 60 FPS where supported.
+- Output format.
+- Video bitrate.
+- Audio bitrate.
+- Subtitle visibility.
+- Background music volume.
+
+Export engine
+
+Use Canvas.captureStream() and MediaRecorder for the initial implementation.
+
+Mix audio using Web Audio API and combine the audio stream with the video stream.
+
+Where supported, provide a more advanced WebCodecs export pipeline.
+
+Export requirements
+
+- Preserve the correct aspect ratio.
+- Prevent audio/video drift.
+- Preserve subtitle rendering.
+- Maintain stable frame pacing.
+- Handle longer scenes without losing synchronization.
+- Display export progress.
+- Provide cancellation.
+- Provide final download.
+- Show clear errors when a format or encoder is unsupported.
+
+Do not claim that MediaRecorder can guarantee a specific resolution, codec, or frame rate on every Android browser.
+
+Use feature detection and provide compatible fallbacks.
+
+For high-resolution rendering, use a dedicated export render target rather than assuming the mobile preview canvas can safely handle 1080 × 1920 at all times.
+
+---
+
+12. PROJECT MANAGEMENT
+
+Every project must be independently saveable.
+
+Project information
+
+- Project name.
+- Description.
+- Created date.
+- Last modified.
+- Resolution.
+- Frame rate.
+- Duration.
+
+Project features
+
+- New project.
+- Save project.
+- Save as.
+- Open project.
+- Duplicate project.
+- Rename project.
+- Delete project.
+- Import project.
+- Export project.
+
+Project format
+
+Create a versioned JSON project format.
+
+It must store:
+
+- Character data.
+- Scene data.
+- Camera keyframes.
+- Script.
+- Timeline events.
+- Audio asset references.
+- Subtitle data.
+- Export settings.
+
+Store binary media assets in IndexedDB and reference them from the project.
+
+Provide a complete project backup/export mechanism that includes the JSON data and its associated media assets.
+
+Do not lose project assets after refreshing the browser.
+
+---
+
+13. ADDITIONAL PROFESSIONAL FEATURES
+
+Implement the following as the architecture allows:
+
+Editing
+
+- Undo/Redo.
+- Auto-save.
+- Keyboard shortcuts.
+- Duplicate event.
+- Copy and paste events.
+- Multi-selection.
+- Snap to timeline grid.
+
+Creative tools
+
+- Character presets.
+- Scene presets.
+- Camera presets.
+- Animation presets.
+- Prop library.
+- Background music library.
+- Custom color palettes.
+
+Quality tools
+
+- Low-quality preview.
+- Medium-quality preview.
+- High-quality preview.
+- Shadow toggle.
+- Anti-aliasing option.
+- Performance monitoring.
+
+Workflow
+
+- Export queue.
+- Project recovery.
+- Missing asset detection.
+- Script error reporting.
+- Render progress.
+- Export history.
+
+---
+
+14. PERFORMANCE AND MOBILE OPTIMIZATION
+
+The application must work on modern Android browsers and desktop browsers.
+
+Performance requirements
+
+- Avoid unnecessary geometry.
+- Reuse materials.
+- Use instanced rendering where useful.
+- Dispose of unused Three.js resources.
+- Limit unnecessary shadows.
+- Pause rendering when the editor is inactive.
+- Use adaptive preview resolution.
+- Avoid loading every asset simultaneously.
+- Keep timeline operations efficient.
+
+Mobile-specific requirements
+
+- Handle memory limitations.
+- Handle browser interruptions.
+- Handle screen orientation changes.
+- Handle large audio files.
+- Show warnings before resource-intensive exports.
+- Allow project recovery after unexpected refreshes where possible.
+
+Do not pretend that every mobile device can export unlimited-length 1080p videos.
+
+Use sensible resource checks and error handling.
+
+---
+
+15. MVP DEVELOPMENT PLAN
+
+Do not attempt to build every advanced feature at once.
+
+Build the application in carefully tested phases.
+
+Phase 1 — Functional MVP
+
+Build:
+
+- Professional responsive UI.
+- Three.js 3D viewport.
+- One Town Square environment.
+- Two customizable blocky characters.
+- Basic character animations.
+- Script editor.
+- Script parser.
+- Character dialogue.
+- MP3/WAV upload.
+- Basic amplitude-based lip-sync.
+- Camera presets.
+- Hindi and English subtitles.
+- 9:16 live preview.
+- Play/Pause.
+- Basic video export with mixed audio.
+
+The sample project must work from beginning to end.
+
+Phase 2 — Animation Studio
+
+Add:
+
+- Advanced character creator.
+- Character library.
+- Additional animations.
+- Expressions.
+- Props.
+- More environments.
+- Camera keyframes.
+- Camera transitions.
+- Animation blending.
+
+Phase 3 — Timeline Editor
+
+Add:
+
+- Multiple tracks.
+- Audio waveforms.
+- Drag-and-drop editing.
+- Clip trimming.
+- Subtitle editing.
+- Keyframe editing.
+- Undo/Redo.
+- Timeline zoom.
+
+Phase 4 — Advanced Production Studio
+
+Add:
+
+- Multiple audio versions.
+- Multiple subtitle versions.
+- Project backup.
+- Environment editor.
+- Advanced camera controls.
+- Export queue.
+- High-resolution export.
+- Performance optimization.
+
+---
+
+16. TESTING AND ACCEPTANCE CRITERIA
+
+Do not consider the application complete just because the interface looks attractive.
+
+Verify the following:
+
+1. The application launches without console errors.
+2. The Town Square renders correctly.
+3. Both characters appear in the scene.
+4. Characters can be customized.
+5. Character animations work.
+6. The script parser recognizes all supported commands.
+7. Hindi and English dialogue display correctly.
+8. Missing characters produce validation errors.
+9. Missing audio files produce useful warnings.
+10. Uploaded voice recordings play correctly.
+11. Lip-sync reacts to audio amplitude.
+12. Camera commands move the camera correctly.
+13. Subtitle timing matches dialogue timing.
+14. Timeline playback remains synchronized.
+15. Play/Pause works correctly.
+16. The video export contains both video and mixed audio.
+17. The exported video has the selected aspect ratio.
+18. Projects survive a browser refresh.
+19. Project backup and restoration work.
+20. The interface works on mobile and desktop.
+
+Create a working sample project to demonstrate the complete workflow.
+
+Include realistic sample characters, a Town Square, Hindi dialogue, English dialogue, a camera change, one sound effect, and subtitles.
+
+---
+
+17. FINAL DEVELOPMENT INSTRUCTIONS
+
+Follow these rules throughout development:
+
+- Prioritize working functionality over decorative UI.
+- Never use placeholder buttons for core features.
+- Do not create fake export functionality.
+- Do not silently ignore script errors.
+- Do not use AI-generated video or images.
+- Do not hardcode only the sample characters.
+- Keep the architecture extensible.
+- Write readable, maintainable code.
+- Handle errors gracefully.
+- Test every major feature.
+- Make sure the MVP works before adding advanced features.
+
+First, create the complete Phase 1 application.
+
+After Phase 1 passes its acceptance tests, continue with the next phase without breaking existing functionality.
+
+FINAL GOAL:
+
+Deliver a real, functional 3D storytelling studio where a user can write a script, upload recorded dialogue, assign characters, automatically generate a 3D animation timeline, direct cinematic camera movements, preview the complete story, and export a vertical video suitable for YouTube Shorts and Instagram Reels.
+
+The user should feel like they are operating a small 3D animation movie studio, not a basic video converter.

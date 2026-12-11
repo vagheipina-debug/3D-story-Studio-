@@ -1,0 +1,6 @@
+{
+  "name": "3D Story Studio",
+  "description": "3D machinima and vertical storytelling studio for creating animated Reels and Shorts with scripts, custom blocky characters, recorded dialogue, lip-sync, and MP4 video export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

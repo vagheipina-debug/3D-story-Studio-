@@ -1,0 +1,848 @@
+MASTER UI/UX PROMPT — 3D STORY STUDIO
+
+Premium Professional 3D Animation & Storytelling Application
+
+ROLE
+
+Act as a world-class UI/UX designer, senior frontend developer, creative software product designer, and professional 3D animation software interface specialist.
+
+Your task is to design and implement an exceptionally beautiful, premium, modern, responsive user interface for an application called:
+
+3D STORY STUDIO
+
+This application is a 3D machinima, animation, and storytelling production studio for creating YouTube Shorts, Instagram Reels, and vertical storytelling videos.
+
+The UI should feel like a combination of:
+
+- Blender's professional 3D workspace.
+- CapCut's accessible video editing experience.
+- Unreal Engine's cinematic production interface.
+- Modern creative SaaS applications.
+
+IMPORTANT: Do not build a generic admin dashboard. Build an immersive creative production environment.
+
+---
+
+1. DESIGN VISION
+
+Create a premium dark cinematic design system.
+
+Color palette
+
+Primary background: #0B0D12
+
+Secondary background: #11151D
+
+Panel background: #161B26
+
+Elevated panels: #1D2431
+
+Primary accent: #6485FF
+
+Secondary accent: #9B78FF
+
+Success: #35C98A
+
+Warning: #F2B85B
+
+Error: #F16C78
+
+Primary text: #F5F7FC
+
+Secondary text: #A0A9BA
+
+Muted text: #687386
+
+Borders: rgba(255,255,255,0.08)
+
+Use gradients sparingly for important actions and selected states.
+
+Visual language
+
+- Premium dark interface.
+- Clean typography.
+- Modern spacing.
+- Subtle glass-like surfaces.
+- Soft shadows.
+- Thin borders.
+- Rounded panels.
+- Smooth transitions.
+- Professional icons.
+- Carefully designed empty states.
+- Beautiful hover and selected states.
+- Consistent design throughout the application.
+
+Avoid excessive gradients, glowing borders, oversized headings, unnecessary animations, and excessive rounded cards.
+
+The application must look like professional creative software, not a gaming dashboard.
+
+---
+
+2. GLOBAL APPLICATION STRUCTURE
+
+Create a professional application shell.
+
+Desktop layout
+
+Use a three-part layout:
+
+LEFT SIDEBAR:
+
+- Navigation.
+- Project library.
+- Asset library.
+- Character library.
+- Scene library.
+- Audio library.
+
+CENTER WORKSPACE:
+
+- Main content.
+- 3D viewport.
+- Script editor.
+- Timeline.
+- Preview player.
+
+RIGHT INSPECTOR:
+
+- Context-sensitive editing controls.
+- Character properties.
+- Camera properties.
+- Scene properties.
+- Audio properties.
+- Subtitle properties.
+
+TOP BAR:
+
+- Application logo.
+- Project title.
+- Save status.
+- Undo.
+- Redo.
+- Preview.
+- Export.
+- Settings.
+- User profile.
+
+Allow users to collapse the left and right panels.
+
+---
+
+3. DASHBOARD DESIGN
+
+Create an attractive production dashboard.
+
+Header
+
+Display:
+
+"Welcome to your Studio"
+
+Subtitle:
+"Turn your stories into cinematic 3D experiences."
+
+Include:
+
+- New Project button.
+- Import Project button.
+- Recent Projects.
+- Search projects.
+
+Project cards
+
+Create attractive project cards containing:
+
+- Project thumbnail.
+- Project title.
+- Last modified date.
+- Video duration.
+- Resolution.
+- Project status.
+- More options menu.
+
+Include:
+
+- Grid view.
+- List view.
+- Sorting.
+- Search.
+- Rename.
+- Duplicate.
+- Delete.
+
+Use attractive generated-looking placeholder illustrations only as visual placeholders. Do not depend on external images for application functionality.
+
+Quick start section
+
+Create cards for:
+
+- Blank Project.
+- Town Square Story.
+- School Story.
+- Police Station Story.
+- Import Existing Project.
+
+Each card should have a distinct visual preview.
+
+Empty state
+
+If no projects exist, show a beautiful onboarding experience explaining how to create the first project.
+
+---
+
+4. MAIN 3D STUDIO WORKSPACE
+
+This is the most important screen.
+
+Design it like a real professional 3D animation editor.
+
+Top toolbar
+
+Include:
+
+- Project title.
+- Save indicator.
+- Undo.
+- Redo.
+- Select tool.
+- Move tool.
+- Rotate tool.
+- Scale tool.
+- Viewport settings.
+- Preview.
+- Export.
+
+Left asset browser
+
+Create a collapsible asset browser with tabs:
+
+1. Characters.
+2. Environments.
+3. Props.
+4. Animations.
+5. Audio.
+6. Presets.
+
+Display assets as thumbnail grids with names and categories.
+
+Include search and filtering.
+
+Support drag-and-drop into the scene wherever implemented.
+
+Center 3D viewport
+
+Give the viewport the largest amount of workspace.
+
+Requirements:
+
+- Large cinematic preview.
+- Dark neutral surrounding background.
+- 9:16 vertical composition frame.
+- Adjustable viewport size.
+- Grid toggle.
+- Safe-area guides.
+- Fullscreen mode.
+- Camera perspective controls.
+- Scene gizmo.
+- Selected object outline.
+- Character selection.
+- Scene preview quality selector.
+
+The 9:16 frame must be visually distinct from the editor background.
+
+Provide a clean overlay with:
+
+- Current camera name.
+- Resolution.
+- Preview quality.
+- Playback status.
+
+Right properties inspector
+
+Show controls based on selected objects.
+
+For characters:
+
+- Character name.
+- Position.
+- Rotation.
+- Scale.
+- Outfit.
+- Appearance.
+- Animation.
+- Expression.
+- Visibility.
+
+For cameras:
+
+- Camera preset.
+- Position.
+- Rotation.
+- Zoom.
+- Field of view.
+- Target character.
+
+For environments:
+
+- Environment preset.
+- Lighting.
+- Background.
+- Weather.
+- Object properties.
+
+For audio:
+
+- Volume.
+- Start time.
+- Duration.
+- Fade in.
+- Fade out.
+
+For subtitles:
+
+- Text.
+- Font.
+- Size.
+- Color.
+- Outline.
+- Position.
+- Timing.
+
+Use clear sliders, number inputs, dropdowns, color pickers and toggles.
+
+---
+
+5. CHARACTER CREATOR UI
+
+Create a dedicated Character Creator Studio.
+
+Layout
+
+LEFT:
+Character presets and saved characters.
+
+CENTER:
+Large 3D character preview.
+
+RIGHT:
+Character customization inspector.
+
+Customization categories
+
+- Body.
+- Face.
+- Hair.
+- Eyes.
+- Clothing.
+- Accessories.
+- Colors.
+- Expressions.
+
+Features
+
+- Rotate character preview.
+- Zoom in/out.
+- Front and side view.
+- Change outfit.
+- Change colors.
+- Preview animations.
+- Save preset.
+- Duplicate character.
+- Rename character.
+- Reset appearance.
+
+Create a visual category navigation system.
+
+Use attractive character thumbnails.
+
+---
+
+6. SCRIPT EDITOR UI
+
+Create a dedicated professional screenplay editor.
+
+Main layout
+
+LEFT:
+Script files and scene list.
+
+CENTER:
+Large code editor.
+
+RIGHT:
+Script command reference and validation panel.
+
+Editor requirements
+
+- Syntax highlighting.
+- Line numbers.
+- Character name highlighting.
+- Scene command highlighting.
+- Camera command highlighting.
+- Audio filename highlighting.
+- Hindi and Devanagari text support.
+- Search and replace.
+- Automatic indentation.
+- Error highlighting.
+
+Toolbar
+
+- Run script.
+- Validate.
+- Compile timeline.
+- Save.
+- Import script.
+- Export script.
+
+Validation panel
+
+Show:
+
+- Errors.
+- Warnings.
+- Missing characters.
+- Missing audio files.
+- Invalid commands.
+- Unsupported animations.
+
+Allow clicking an error to jump to its exact line.
+
+Split preview
+
+Allow the user to see the 3D scene preview alongside the script editor.
+
+Do not change or damage the actual script parsing functionality.
+
+---
+
+7. PROFESSIONAL TIMELINE UI
+
+Create a visually attractive multi-track timeline.
+
+This screen should feel like a real video editing application.
+
+Timeline toolbar
+
+- Play.
+- Pause.
+- Stop.
+- Previous frame.
+- Next frame.
+- Timecode.
+- Zoom in.
+- Zoom out.
+- Fit timeline.
+- Snap.
+- Add track.
+
+Tracks
+
+1. Scene.
+2. Camera.
+3. Character 1.
+4. Character 2.
+5. Additional characters.
+6. Dialogue.
+7. Sound effects.
+8. Background music.
+9. Subtitles.
+
+Visual elements
+
+- Color-coded tracks.
+- Audio waveform visualization.
+- Character animation blocks.
+- Camera keyframe markers.
+- Subtitle blocks.
+- Playhead.
+- Time ruler.
+- Selected clip highlighting.
+
+Interactions
+
+- Drag clips.
+- Move clips.
+- Trim clips.
+- Split clips.
+- Delete clips.
+- Zoom timeline.
+- Scroll horizontally.
+- Select multiple events.
+
+The UI must visually distinguish different event types.
+
+Do not implement fake interactions.
+
+---
+
+8. AUDIO STUDIO UI
+
+Create a dedicated audio workspace.
+
+Layout
+
+LEFT:
+Audio library.
+
+CENTER:
+Waveform and track editor.
+
+RIGHT:
+Selected audio properties.
+
+Features
+
+- Upload audio.
+- Audio preview.
+- Waveform.
+- Play/pause.
+- Volume.
+- Mute.
+- Solo.
+- Trim.
+- Fade in.
+- Fade out.
+- Replace audio.
+- Delete audio.
+
+Audio categories
+
+- Voice recordings.
+- Sound effects.
+- Background music.
+
+Lip-sync settings
+
+Provide:
+
+- Lip-sync enable/disable.
+- Sensitivity slider.
+- Mouth movement preview.
+- Audio-to-character assignment.
+- Silence threshold.
+
+Make the audio workspace clean and easy to understand.
+
+---
+
+9. SCENE LIBRARY UI
+
+Create a visual environment browser.
+
+Show environments as large image thumbnails.
+
+Categories:
+
+- Town.
+- City.
+- School.
+- Police station.
+- Mansion.
+- Office.
+- Indoor.
+- Outdoor.
+- Custom.
+
+Each environment card should display:
+
+- Environment preview.
+- Environment name.
+- Category.
+- Lighting preset.
+
+Provide:
+
+- Preview.
+- Add to project.
+- Edit.
+- Duplicate.
+- Save preset.
+
+---
+
+10. VIDEO EXPORT UI
+
+Design a premium export screen.
+
+Export preview
+
+Show the final vertical video preview.
+
+Settings panel
+
+Resolution:
+
+- 720 × 1280.
+- 1080 × 1920.
+
+Frame rate:
+
+- 24 FPS.
+- 30 FPS.
+- 60 FPS where supported.
+
+Format:
+
+- Browser-supported video formats.
+
+Additional settings:
+
+- Video quality.
+- Audio quality.
+- Subtitle visibility.
+- Background music.
+- Output filename.
+
+Export progress
+
+Show:
+
+- Progress percentage.
+- Current export stage.
+- Estimated time only when reliably available.
+- Cancel button.
+- Completion state.
+
+After successful export:
+
+- Preview.
+- Download video.
+- Return to editor.
+
+Never show fake export progress or claim that an export has completed before the rendering process succeeds.
+
+---
+
+11. MOBILE UI DESIGN — EXTREMELY IMPORTANT
+
+The application must be designed for Android phones first, while remaining excellent on tablets and desktop computers.
+
+Do not simply shrink the desktop layout.
+
+Mobile dashboard
+
+Use:
+
+- Compact top header.
+- Project cards.
+- Large New Project button.
+- Bottom navigation.
+- Easy project search.
+
+Mobile studio
+
+Create a dedicated mobile editor layout.
+
+TOP:
+
+- Project title.
+- Save indicator.
+- Preview button.
+- Export button.
+
+CENTER:
+
+- Large 9:16 3D viewport.
+
+BOTTOM:
+
+- Playback controls.
+- Timeline preview.
+- Horizontal tool navigation.
+
+Mobile bottom navigation
+
+Include:
+
+1. Scene.
+2. Characters.
+3. Script.
+4. Timeline.
+5. Audio.
+
+When a user taps a section, open a full-height editing panel or bottom sheet.
+
+Mobile interactions
+
+- Touch-friendly controls.
+- Minimum comfortable touch target of approximately 44–48 CSS pixels.
+- Swipe between relevant panels.
+- Horizontal timeline scrolling.
+- Pinch-to-zoom timeline where practical.
+- Collapsible inspector.
+- Responsive dialogs.
+- Fullscreen preview.
+- Proper keyboard handling.
+
+Ensure the script editor remains usable when the Android keyboard appears.
+
+Avoid horizontal page overflow.
+
+---
+
+12. DESIGN SYSTEM AND COMPONENT LIBRARY
+
+Build reusable UI components.
+
+Create:
+
+- Buttons.
+- Icon buttons.
+- Dropdown menus.
+- Tooltips.
+- Modal dialogs.
+- Bottom sheets.
+- Tabs.
+- Sliders.
+- Color pickers.
+- Search bars.
+- Project cards.
+- Asset cards.
+- Inspector sections.
+- Timeline clips.
+- Notifications.
+- Progress indicators.
+- Empty states.
+- Confirmation dialogs.
+
+Typography
+
+Use a modern readable font such as Inter.
+
+For Hindi:
+
+- Noto Sans Devanagari.
+
+For Gujarati:
+
+- Noto Sans Gujarati.
+
+Maintain consistent font sizes and line heights.
+
+Icons
+
+Use Lucide icons consistently.
+
+Do not mix random icon styles.
+
+Motion
+
+Use subtle transitions:
+
+- 150–250ms interactions.
+- Smooth panel opening.
+- Soft hover states.
+- Clear active states.
+- No distracting continuous animations.
+
+Respect reduced-motion preferences.
+
+---
+
+13. UX DETAILS THAT MAKE THE APP FEEL PREMIUM
+
+Add these details:
+
+1. Autosave indicator: Saving, Saved, and Save failed.
+2. Toast notifications.
+3. Confirmation before deleting projects.
+4. Loading skeletons.
+5. Helpful tooltips.
+6. Keyboard shortcuts.
+7. Context menus.
+8. Empty states with instructions.
+9. Clear error messages.
+10. Consistent loading states.
+11. Undo/Redo feedback.
+12. Selected object highlighting.
+13. Responsive inspector panels.
+14. Recently used assets.
+15. Project recovery notification.
+
+Use realistic and helpful microcopy.
+
+Never use unnecessary placeholder text such as "Lorem ipsum".
+
+---
+
+14. TECHNICAL IMPLEMENTATION RULES
+
+Use the existing application's technology stack.
+
+If the application already uses HTML, CSS, JavaScript and Three.js, preserve that architecture.
+
+If React or another framework is already being used, do not unnecessarily migrate the entire application.
+
+Important requirements:
+
+- Separate components and styles.
+- Use reusable UI components.
+- Maintain consistent CSS variables.
+- Avoid duplicate styles.
+- Use responsive CSS.
+- Avoid excessive DOM updates.
+- Optimize Three.js viewport resizing.
+- Dispose of unused rendering resources.
+- Keep the timeline and 3D viewport synchronized.
+- Preserve existing project data structures.
+- Preserve all existing working features.
+
+Use real functionality for all important controls.
+
+If a feature is not yet implemented, show an honest disabled or coming-soon state instead of a misleading button.
+
+---
+
+15. FINAL QUALITY REQUIREMENTS
+
+The completed interface must satisfy the following:
+
+- Looks like professional creative software.
+- Excellent dark theme.
+- Beautiful dashboard.
+- Beautiful 3D studio.
+- Beautiful character creator.
+- Beautiful script editor.
+- Beautiful timeline.
+- Beautiful audio workspace.
+- Beautiful export screen.
+- Fully responsive mobile layout.
+- Consistent icons and typography.
+- No overlapping panels.
+- No broken layouts.
+- No horizontal overflow on mobile.
+- No nonfunctional core buttons.
+- No unnecessary decorative elements.
+- No loss of existing functionality.
+
+IMPORTANT DEVELOPMENT PROCESS
+
+First inspect the existing project and understand its current architecture.
+
+Then:
+
+1. Identify existing screens and components.
+2. Identify existing functionality that must be preserved.
+3. Create a unified design system.
+4. Redesign the dashboard.
+5. Redesign the main 3D studio.
+6. Redesign the character creator.
+7. Redesign the script editor.
+8. Redesign the timeline.
+9. Redesign the audio studio.
+10. Redesign the export screen.
+11. Optimize all screens for mobile.
+12. Test every interactive control.
+13. Fix visual and functional regressions.
+
+Do not remove working features to make the UI simpler.
+
+Do not replace the existing application with a static visual prototype.
+
+Deliver the complete, integrated, working application.
+
+FINAL DESIGN GOAL:
+
+3D Story Studio should look and feel like a premium professional 3D animation and video production application.
+
+The interface should be beautiful enough to impress users immediately, yet simple enough that a beginner can create a complete animated story without feeling overwhelmed.

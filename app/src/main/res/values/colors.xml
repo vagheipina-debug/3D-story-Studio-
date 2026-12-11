@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="studio_bg_primary">#FF0B0D12</color>
+    <color name="studio_bg_secondary">#FF11151D</color>
+    <color name="studio_accent_primary">#FF6485FF</color>
+    <color name="studio_accent_secondary">#FF9B78FF</color>
+</resources>
