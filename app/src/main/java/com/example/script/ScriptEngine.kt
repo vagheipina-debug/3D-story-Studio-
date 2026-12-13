@@ -745,11 +745,11 @@ object ScriptEngine {
 
     private fun inferExpressionFromAnimation(anim: AnimationState?): FacialExpression? {
         return when (anim) {
-            AnimationState.HAPPY, AnimationState.WAVING -> FacialExpression.HAPPY
+            AnimationState.HAPPY, AnimationState.WAVING, AnimationState.CELEBRATE -> FacialExpression.HAPPY
             AnimationState.ANGRY -> FacialExpression.ANGRY
             AnimationState.SAD -> FacialExpression.SAD
             AnimationState.SHOCKED -> FacialExpression.SHOCKED
-            AnimationState.CONFUSED -> FacialExpression.CONFUSED
+            AnimationState.CONFUSED, AnimationState.THINKING -> FacialExpression.CONFUSED
             AnimationState.CONFIDENT -> FacialExpression.CONFIDENT
             else -> null
         }

@@ -2,14 +2,26 @@ package com.example
 
 import com.example.data.SampleProjectFactory
 import com.example.engine3d.SceneEvaluator
+import com.example.engine3d.ScenePaletteEngine
+import com.example.engine3d.WorldGeometry
+import com.example.model.AnimationEasing
+import com.example.model.AnimationState
+import com.example.model.AnimationStyle
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
+import com.example.model.CameraMovement
+import com.example.model.CameraPreset
 import com.example.model.DiagnosticSeverity
 import com.example.model.EnvironmentPreset
+import com.example.model.SceneColorPalette
+import com.example.model.StyleRenderConfig
+import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.script.ScriptEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -55,11 +67,92 @@ class ScriptEngineTest {
         """.trimIndent()
 
         val result = ScriptEngine.compile(badScript, project.characters, project.audioAssets)
-        assertTrue(result.diagnostics.any { it.severity == DiagnosticSeverity.ERROR && it.message.contains("Unclosed", ignoreCase = true) || it.message.contains("closing quotation", ignoreCase = true) })
+        assertTrue(result.diagnostics.any { it.severity == DiagnosticSeverity.ERROR && (it.message.contains("Unclosed", ignoreCase = true) || it.message.contains("closing quotation", ignoreCase = true)) })
         assertTrue(result.diagnostics.any { it.severity == DiagnosticSeverity.ERROR && it.message.contains("Unknown character 'GHOST'") })
         assertTrue(result.diagnostics.any { it.severity == DiagnosticSeverity.ERROR && it.message.contains("Invalid animation 'backflip_9000'") })
         assertTrue(result.diagnostics.any { it.severity == DiagnosticSeverity.WARNING && it.message.contains("Missing audio file 'missing_voice.mp3'") })
         assertTrue(result.diagnostics.any { it.severity == DiagnosticSeverity.ERROR && it.message.contains("Invalid camera target 'NOBODY'") })
         assertTrue(result.diagnostics.any { it.severity == DiagnosticSeverity.ERROR && it.message.contains("Unsupported command 'UNKNOWNCMD'") })
+    }
+
+    @Test
+    fun upgradedEnvironmentsPosesAndCinematicCamerasCompileAndEvaluate() {
+        val project = SampleProjectFactory.createTownSquareShowdown(demoAudio)
+        val upgradedScript = """
+            [SCENE: Basketball Court, Sunset]
+            [CAM: Dramatic Low Angle, Slow Push-In, target=SHERU, duration=2.5s]
+            [SHERU, thinking, duration=1.5s]: "Let me think..."
+            [RAJU, celebrate, duration=1.5s]: "We won!"
+            [SCENE: Classroom, Indoor]
+            [CAM: High Angle, Left-to-Right Pan, duration=2.0s]
+            [SHERU, look left, duration=1.0s]
+            [RAJU, look right, duration=1.0s]
+            [SCENE: Mountain, Day]
+            [SCENE: Village, Day]
+            [SCENE: Modern City, Day]
+            [SCENE: House Interior, Indoor]
+        """.trimIndent()
+
+        val compiled = ScriptEngine.compile(upgradedScript, project.characters, project.audioAssets)
+        assertFalse("Upgraded script should have zero errors: ${compiled.diagnostics}", compiled.hasErrors)
+        assertTrue(compiled.events.any { it.environment == EnvironmentPreset.BASKETBALL_COURT })
+        assertTrue(compiled.events.any { it.environment == EnvironmentPreset.CLASSROOM })
+        assertTrue(compiled.events.any { it.environment == EnvironmentPreset.MOUNTAIN })
+        assertTrue(compiled.events.any { it.environment == EnvironmentPreset.VILLAGE })
+        assertTrue(compiled.events.any { it.environment == EnvironmentPreset.MODERN_CITY })
+        assertTrue(compiled.events.any { it.environment == EnvironmentPreset.HOUSE_INTERIOR })
+        assertTrue(compiled.events.any { it.animation == AnimationState.THINKING })
+        assertTrue(compiled.events.any { it.animation == AnimationState.CELEBRATE })
+        assertTrue(compiled.events.any { it.animation == AnimationState.LOOK_LEFT })
+        assertTrue(compiled.events.any { it.animation == AnimationState.LOOK_RIGHT })
+        assertTrue(compiled.events.any { it.cameraPreset == CameraPreset.DRAMATIC_LOW_ANGLE && it.cameraMovement == CameraMovement.SLOW_PUSH_IN })
+        assertTrue(compiled.events.any { it.cameraPreset == CameraPreset.HIGH_ANGLE && it.cameraMovement == CameraMovement.PAN_LEFT_TO_RIGHT })
+
+        // Verify all 16 environments produce valid geometry + 2.5D foreground cutouts
+        for (env in EnvironmentPreset.entries) {
+            val parts = WorldGeometry.buildEnvironment(env)
+            assertTrue("Environment ${env.displayName} must contain world geometry", parts.isNotEmpty())
+            val fgParts = WorldGeometry.build25DForegroundFrame(env)
+            assertTrue("2.5D foreground frame must contain framing cutouts", fgParts.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun colorPaletteAndEasingMotionEvaluateDeterministically() {
+        val base = SampleProjectFactory.createTownSquareShowdown(demoAudio)
+            .copy(styleConfig = StyleRenderConfig(animationStyle = AnimationStyle.CEL_TOON_3D))
+
+        val neon = ScenePaletteEngine.applyPalette(base, SceneColorPalette.NEON_NIGHT)
+        assertEquals(SceneColorPalette.NEON_NIGHT, neon.colorPalette)
+        assertNotNull(neon.lighting.skyTopColorHex)
+        assertNotNull(neon.lighting.groundColorHex)
+        assertNotNull(neon.lighting.backgroundColorHex)
+        assertEquals("#050712", neon.styleConfig.outlineColorHex)
+
+        // Verify easing & holdPose affect character pose deterministically
+        val poseEvent = TimelineEvent(
+            trackType = TrackType.CHARACTER,
+            label = "SHERU: Celebrate",
+            startTimeSec = 0f,
+            durationSec = 2f,
+            characterName = "SHERU",
+            animation = AnimationState.CELEBRATE,
+            easing = AnimationEasing.SNAPPY_CARTOON,
+            movementIntensity = 1.4f,
+            holdPose = false
+        )
+        val heldEvent = poseEvent.copy(holdPose = true)
+
+        val movingProject = neon.copy(timelineEvents = listOf(poseEvent))
+        val heldProject = neon.copy(timelineEvents = listOf(heldEvent))
+
+        val frameA = SceneEvaluator.evaluate(movingProject, timeSec = 0.25f)
+        val frameB = SceneEvaluator.evaluate(movingProject, timeSec = 0.95f)
+        val heldA = SceneEvaluator.evaluate(heldProject, timeSec = 0.25f)
+        val heldB = SceneEvaluator.evaluate(heldProject, timeSec = 0.95f)
+
+        assertEquals(AnimationStyle.CEL_TOON_3D, frameA.styleConfig.animationStyle)
+        assertNotEquals(frameA.characters.first().pose.bobY, frameB.characters.first().pose.bobY)
+        assertEquals(heldA.characters.first().pose.bobY, heldB.characters.first().pose.bobY, 0.0001f)
     }
 }

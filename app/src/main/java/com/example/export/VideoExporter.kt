@@ -30,6 +30,7 @@ import com.example.audio.AudioStudioEngine
 import com.example.engine3d.SceneEvaluator
 import com.example.engine3d.StudioGLRenderer
 import com.example.model.ExportSettings
+import com.example.model.PreviewQuality
 import com.example.model.StoryProject
 import com.example.model.SubtitleAlignment
 import com.example.model.SubtitleFontChoice
@@ -203,7 +204,8 @@ class VideoExporter(
                         audioEngine = audioEngine,
                         selectedCharacterId = null,
                         showGrid = false,
-                        manualCameraOverride = false
+                        manualCameraOverride = false,
+                        overrideQuality = PreviewQuality.HIGH
                     )
                     renderer.renderSceneFrame(eval)
                     GLES20.glFinish()

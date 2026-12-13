@@ -46,10 +46,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.AccessoryType
 import com.example.model.AnimationState
+import com.example.model.BodyProportionPreset
 import com.example.model.CharacterPresetType
 import com.example.model.CharacterProfile
+import com.example.model.EyeStyle
 import com.example.model.FacialExpression
 import com.example.model.HairStyle
+import com.example.model.HeadProportionPreset
+import com.example.model.MouthStyle
+import com.example.model.OutfitColorPreset
 import com.example.ui.components.CharacterTurntable3D
 import com.example.ui.components.StudioColorSwatches
 import com.example.ui.components.StudioPanel
@@ -68,15 +73,15 @@ import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
 
 private enum class CharCategory(val label: String) {
-    STYLE("Hair & Gear"),
-    COLORS("Colors"),
+    STYLE("Face & Gear"),
+    COLORS("Outfits & Colors"),
     BODY("Proportions"),
-    ANIMATE("Animate & Face")
+    ANIMATE("Pose & Face")
 }
 
 private val SKIN_SWATCHES = listOf("#F5D3B3", "#E8B892", "#D89E72", "#B87A52", "#8C5435", "#5C3522")
-private val HAIR_SWATCHES = listOf("#1B191C", "#3B281E", "#6B4423", "#B98B48", "#D9D9E0", "#9B78FF", "#B83B5E")
-private val OUTFIT_SWATCHES = listOf("#B83B5E", "#3C6EF2", "#35C98A", "#9B78FF", "#F2B85B", "#2B3548", "#1F2636", "#EAEFF7", "#C97B4B")
+private val HAIR_SWATCHES = listOf("#1B191C", "#3B281E", "#6B4423", "#B98B48", "#D9D9E0", "#9B78FF", "#B83B5E", "#00D2FF")
+private val OUTFIT_SWATCHES = listOf("#B83B5E", "#3C6EF2", "#35C98A", "#9B78FF", "#F2B85B", "#2B3548", "#1F2636", "#EAEFF7", "#C97B4B", "#FF595E", "#00B8D9")
 
 @Composable
 fun CharacterCreatorScreen(
@@ -108,6 +113,7 @@ fun CharacterCreatorScreen(
                         yawDeg = turntableYaw,
                         zoom = turntableZoom,
                         onDragYaw = { turntableYaw = (turntableYaw + it) % 360f },
+                        styleConfig = project.styleConfig,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
                     TurntableViewControls(
@@ -135,6 +141,7 @@ fun CharacterCreatorScreen(
                     yawDeg = turntableYaw,
                     zoom = turntableZoom,
                     onDragYaw = { turntableYaw = (turntableYaw + it) % 360f },
+                    styleConfig = project.styleConfig,
                     modifier = Modifier.fillMaxWidth().height(235.dp)
                 )
                 TurntableViewControls(
@@ -325,6 +332,33 @@ private fun CharacterInspectorPanel(
             when (category) {
                 CharCategory.STYLE -> {
                     item {
+                        Text("Eye Style", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(EyeStyle.entries) { eye ->
+                                StudioSelectChip(
+                                    label = eye.displayName,
+                                    selected = char.eyeStyle == eye,
+                                    onClick = { viewModel.updateCharacter(char.copy(eyeStyle = eye)) }
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Text("Mouth Style", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(MouthStyle.entries) { mouth ->
+                                StudioSelectChip(
+                                    label = mouth.displayName,
+                                    selected = char.mouthStyle == mouth,
+                                    accent = StudioAccentSecondary,
+                                    onClick = { viewModel.updateCharacter(char.copy(mouthStyle = mouth)) }
+                                )
+                            }
+                        }
+                    }
+                    item {
                         Text("Hair & Headgear", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
                         Spacer(Modifier.height(6.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -355,6 +389,21 @@ private fun CharacterInspectorPanel(
 
                 CharCategory.COLORS -> {
                     item {
+                        Text("Outfit Color Presets", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(OutfitColorPreset.entries) { preset ->
+                                val isMatch = char.shirtColorHex.equals(preset.shirtHex, ignoreCase = true)
+                                StudioSelectChip(
+                                    label = preset.displayName,
+                                    selected = isMatch,
+                                    accent = StudioAccentSecondary,
+                                    onClick = { viewModel.applyOutfitPreset(char, preset) }
+                                )
+                            }
+                        }
+                    }
+                    item {
                         StudioColorSwatches("Skin Tone", char.skinColorHex, SKIN_SWATCHES) {
                             viewModel.updateCharacter(char.copy(skinColorHex = it))
                         }
@@ -367,6 +416,11 @@ private fun CharacterInspectorPanel(
                     item {
                         StudioColorSwatches("Shirt / Jacket", char.shirtColorHex, OUTFIT_SWATCHES) {
                             viewModel.updateCharacter(char.copy(shirtColorHex = it))
+                        }
+                    }
+                    item {
+                        StudioColorSwatches("Collar & Trim Accent", char.accentColorHex, OUTFIT_SWATCHES) {
+                            viewModel.updateCharacter(char.copy(accentColorHex = it))
                         }
                     }
                     item {
@@ -388,31 +442,59 @@ private fun CharacterInspectorPanel(
 
                 CharCategory.BODY -> {
                     item {
+                        Text("Head Proportion Presets", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(HeadProportionPreset.entries) { hp ->
+                                StudioSelectChip(
+                                    label = hp.displayName,
+                                    selected = kotlin.math.abs(char.headScale - hp.headScale) < 0.03f,
+                                    onClick = { viewModel.applyHeadPreset(char, hp) }
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Text("Body Proportion Presets", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(BodyProportionPreset.entries) { bp ->
+                                StudioSelectChip(
+                                    label = bp.displayName,
+                                    selected = kotlin.math.abs(char.torsoWidth - bp.torsoWidth) < 0.04f &&
+                                        kotlin.math.abs(char.limbLength - bp.limbLength) < 0.04f,
+                                    accent = StudioAccentSecondary,
+                                    onClick = { viewModel.applyBodyPreset(char, bp) }
+                                )
+                            }
+                        }
+                    }
+                    item {
                         StudioSliderRow(
                             label = "Overall Height Scale",
                             value = char.scale,
-                            valueRange = 0.75f..1.35f,
+                            valueRange = 0.72f..1.40f,
                             onValueChange = { viewModel.updateCharacter(char.copy(scale = it), recordUndo = false) },
                             valueDisplay = "${"%.2f".format(char.scale)}x"
                         )
                         StudioSliderRow(
                             label = "Head Scale",
                             value = char.headScale,
-                            valueRange = 0.85f..1.25f,
+                            valueRange = 0.82f..1.35f,
                             onValueChange = { viewModel.updateCharacter(char.copy(headScale = it), recordUndo = false) },
                             valueDisplay = "${"%.2f".format(char.headScale)}x"
                         )
                         StudioSliderRow(
                             label = "Torso Build Width",
                             value = char.torsoWidth,
-                            valueRange = 0.82f..1.25f,
+                            valueRange = 0.80f..1.30f,
                             onValueChange = { viewModel.updateCharacter(char.copy(torsoWidth = it), recordUndo = false) },
                             valueDisplay = "${"%.2f".format(char.torsoWidth)}x"
                         )
                         StudioSliderRow(
                             label = "Limb Length",
                             value = char.limbLength,
-                            valueRange = 0.85f..1.20f,
+                            valueRange = 0.82f..1.25f,
                             onValueChange = { viewModel.updateCharacter(char.copy(limbLength = it), recordUndo = false) },
                             valueDisplay = "${"%.2f".format(char.limbLength)}x"
                         )

@@ -69,14 +69,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.CircleShape
 import com.example.R
 import com.example.model.EnvironmentPreset
 import com.example.model.LightingPreset
 import com.example.model.PreviewQuality
 import com.example.model.PropType
 import com.example.model.ResolutionPreset
+import com.example.model.SceneColorPalette
 import com.example.model.SubtitleAlignment
 import com.example.model.SubtitleFontChoice
+import com.example.ui.components.CollapsibleStudioSection
 import com.example.ui.components.EnvironmentThumbnailCanvas
 import com.example.ui.components.StudioColorSwatches
 import com.example.ui.components.StudioPanel
@@ -131,8 +134,8 @@ fun SceneLibraryScreen(
     ) {
         item {
             StudioSectionTitle(
-                title = "3D Environment Library",
-                subtitle = "10 stylized voxel worlds with dynamic lighting & custom props"
+                title = "3D & 2.5D Environment Library",
+                subtitle = "${EnvironmentPreset.entries.size} stylized worlds with custom sky/ground colors, palettes & props"
             )
             Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -178,11 +181,53 @@ fun SceneLibraryScreen(
             }
         }
 
-        // Lighting Presets & Sliders
+        // Scene Color Palettes
         item {
-            StudioPanel {
-                StudioSectionTitle(title = "Lighting & Atmosphere")
-                Spacer(Modifier.height(8.dp))
+            CollapsibleStudioSection(
+                title = "Scene Color Palettes",
+                subtitle = "Active: ${project.colorPalette.displayName}",
+                initiallyExpanded = false
+            ) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(SceneColorPalette.entries) { pal ->
+                        val selected = project.colorPalette == pal
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) StudioAccentSecondary.copy(alpha = 0.2f) else StudioElevatedPanel,
+                            border = BorderStroke(if (selected) 1.5.dp else 1.dp, if (selected) StudioAccentSecondary else StudioBorder),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { viewModel.applyColorPalette(pal) }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(pal.displayName, style = MaterialTheme.typography.labelLarge, color = StudioTextPrimary)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    pal.swatchHexes.forEach { hex ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(parseHexColor(hex))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lighting, Time of Day & Custom Sky/Ground/Background Colors
+        item {
+            CollapsibleStudioSection(
+                title = "Lighting, Sky & Ground Colors",
+                subtitle = "${project.lighting.preset.displayName} · Customizable sky, horizon & ground",
+                initiallyExpanded = true
+            ) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(LightingPreset.entries) { lp ->
                         StudioSelectChip(
@@ -193,11 +238,10 @@ fun SceneLibraryScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
                 StudioSliderRow(
                     label = "Directional Sun",
                     value = project.lighting.directionalIntensity,
-                    valueRange = 0.2f..1.4f,
+                    valueRange = 0.2f..1.5f,
                     onValueChange = { viewModel.updateLighting(project.lighting.copy(directionalIntensity = it)) },
                     valueDisplay = "${(project.lighting.directionalIntensity * 100).toInt()}%"
                 )
@@ -215,6 +259,31 @@ fun SceneLibraryScreen(
                     onValueChange = { viewModel.updateLighting(project.lighting.copy(fogDensity = it)) },
                     valueDisplay = "${"%.3f".format(project.lighting.fogDensity)}"
                 )
+                StudioColorSwatches(
+                    label = "Sky Top Color",
+                    selectedHex = project.lighting.skyTopColorHex ?: "",
+                    swatches = listOf("#2196F3", "#24345C", "#3A1C4A", "#07091A", "#8EC5FC", "#122B4A", "#2D1956"),
+                    onSelect = { viewModel.updateEnvironmentColors(skyTopHex = it) }
+                )
+                StudioColorSwatches(
+                    label = "Background Horizon",
+                    selectedHex = project.lighting.backgroundColorHex ?: "",
+                    swatches = listOf("#8AD8FF", "#D67B5A", "#FF865E", "#1E1442", "#FDE2E4", "#5EA3D0", "#9D65C9"),
+                    onSelect = { viewModel.updateEnvironmentColors(backgroundHex = it) }
+                )
+                StudioColorSwatches(
+                    label = "Ground Color",
+                    selectedHex = project.lighting.groundColorHex ?: "",
+                    swatches = listOf("#4CC45C", "#5A6270", "#7A5248", "#171D33", "#95D5B2", "#3F5E78", "#2D7D6E"),
+                    onSelect = { viewModel.updateEnvironmentColors(groundHex = it) }
+                )
+                OutlinedButton(
+                    onClick = { viewModel.resetEnvironmentColors() },
+                    border = BorderStroke(1.dp, StudioBorder),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Text("Reset Sky & Ground Colors", color = StudioTextSecondary)
+                }
             }
         }
 
@@ -358,7 +427,7 @@ fun VideoExportScreen(
             StudioPanel {
                 StudioSectionTitle(
                     title = "Render & Export MP4 Video",
-                    subtitle = "Duration ${formatTimecode(project.totalDurationSec)} · Hardware H.264 + Mixed AAC Audio"
+                    subtitle = "${project.styleConfig.animationStyle.shortLabel} · ${project.colorPalette.displayName} · ${formatTimecode(project.totalDurationSec)}"
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
@@ -475,17 +544,32 @@ fun VideoExportScreen(
         // Frame Rate, Bitrate & Mix Options
         item {
             StudioPanel {
-                Text("Frame Rate", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
+                val (fps60Supported, _) = remember(settings.resolution) {
+                    com.example.export.VideoExporter.checkDeviceSupports(
+                        settings.resolution.width,
+                        settings.resolution.height,
+                        60
+                    )
+                }
+                Text("Frame Rate (30 FPS Recommended)", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(24, 30, 60).forEach { fps ->
                         StudioSelectChip(
-                            label = "$fps FPS",
+                            label = if (fps == 60 && !fps60Supported) "60 FPS*" else "$fps FPS",
                             selected = settings.fps == fps,
                             onClick = { viewModel.updateExportSettings(settings.copy(fps = fps)) },
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
+                if (settings.fps == 60 && !fps60Supported) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "*60 FPS may not be supported at ${settings.resolution.width}×${settings.resolution.height} on this device — 30 FPS is recommended.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioWarning
+                    )
                 }
                 Spacer(Modifier.height(10.dp))
                 StudioSliderRow(
@@ -819,7 +903,10 @@ fun SettingsAndSubtitlesScreen(
         // Rendering & Performance Quality
         item {
             StudioPanel {
-                StudioSectionTitle(title = "3D Performance & Quality")
+                StudioSectionTitle(
+                    title = "Mobile Performance Modes",
+                    subtitle = project.previewQuality.summary
+                )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PreviewQuality.entries.forEach { q ->
@@ -831,6 +918,12 @@ fun SettingsAndSubtitlesScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Idle viewport rendering pauses automatically to preserve battery. Offline MP4 export always renders at High quality.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StudioTextSecondary
+                )
                 Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),

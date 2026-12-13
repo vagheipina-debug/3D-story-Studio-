@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine3d.EvaluatedSceneFrame
+import com.example.model.AnimationEasing
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.ui.components.StudioPanel
@@ -435,6 +438,61 @@ fun TimelineEditorScreen(
                         },
                         valueDisplay = "${"%.2f".format(selectedEvent.durationSec)}s",
                         modifier = Modifier.weight(1f)
+                    )
+                }
+                if (selectedEvent.trackType == TrackType.CHARACTER) {
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(AnimationEasing.entries) { ease ->
+                            StudioSelectChip(
+                                label = ease.displayName,
+                                selected = selectedEvent.easing == ease,
+                                onClick = { viewModel.updateTimelineEvent(selectedEvent.copy(easing = ease)) }
+                            )
+                        }
+                        item {
+                            StudioSelectChip(
+                                label = if (selectedEvent.holdPose) "Hold: ON" else "Hold: OFF",
+                                selected = selectedEvent.holdPose,
+                                onClick = { viewModel.updateTimelineEvent(selectedEvent.copy(holdPose = !selectedEvent.holdPose)) }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    StudioSliderRow(
+                        label = "Motion Intensity",
+                        value = selectedEvent.movementIntensity,
+                        valueRange = 0.4f..1.6f,
+                        onValueChange = { viewModel.updateTimelineEvent(selectedEvent.copy(movementIntensity = it)) },
+                        valueDisplay = "${(selectedEvent.movementIntensity * 100).toInt()}%"
+                    )
+                }
+                if (selectedEvent.trackType == TrackType.CAMERA) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        StudioSliderRow(
+                            label = "Speed",
+                            value = selectedEvent.cameraSpeed,
+                            valueRange = 0.3f..2.2f,
+                            onValueChange = { viewModel.updateTimelineEvent(selectedEvent.copy(cameraSpeed = it)) },
+                            valueDisplay = "${"%.1f".format(selectedEvent.cameraSpeed)}x",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioSliderRow(
+                            label = "Zoom",
+                            value = selectedEvent.cameraZoom,
+                            valueRange = 0.65f..1.75f,
+                            onValueChange = { viewModel.updateTimelineEvent(selectedEvent.copy(cameraZoom = it)) },
+                            valueDisplay = "${"%.2f".format(selectedEvent.cameraZoom)}x",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    StudioSliderRow(
+                        label = "Rotation Offset",
+                        value = selectedEvent.cameraRotationDeg,
+                        valueRange = -180f..180f,
+                        onValueChange = { viewModel.updateTimelineEvent(selectedEvent.copy(cameraRotationDeg = it)) },
+                        valueDisplay = "${selectedEvent.cameraRotationDeg.toInt()}°"
                     )
                 }
                 if (selectedEvent.trackType == TrackType.SUBTITLE) {

@@ -60,12 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine3d.EvaluatedSceneFrame
 import com.example.model.AnimationState
-import com.example.model.CameraMovement
-import com.example.model.CameraPreset
+import com.example.model.AnimationStyle
 import com.example.model.CharacterProfile
-import com.example.model.EnvironmentPreset
 import com.example.model.FacialExpression
-import com.example.model.LightingPreset
 import com.example.model.PreviewQuality
 import com.example.model.StoryProject
 import com.example.ui.components.StudioPanel
@@ -89,7 +86,9 @@ import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
 
 private enum class InspectorTab(val label: String) {
+    STYLE("Style"),
     ACTOR("Character"),
+    ANIMATION("Animation"),
     CAMERA("Camera"),
     SCENE("Scene")
 }
@@ -103,7 +102,7 @@ fun StudioWorkspaceScreen(
 ) {
     val project = state.activeProject ?: return
     var showInspectorSheet by remember { mutableStateOf(false) }
-    var inspectorTab by remember { mutableStateOf(InspectorTab.ACTOR) }
+    var inspectorTab by remember { mutableStateOf(InspectorTab.STYLE) }
 
     if (state.fullscreenViewport) {
         Box(modifier = modifier.fillMaxSize().background(StudioBgPrimary)) {
@@ -187,7 +186,7 @@ fun StudioWorkspaceScreen(
 
                 // Right Context-Sensitive Inspector
                 StudioPanel(
-                    modifier = Modifier.width(270.dp).fillMaxHeight(),
+                    modifier = Modifier.width(300.dp).fillMaxHeight(),
                     contentPadding = PaddingValues(10.dp)
                 ) {
                     InspectorContent(inspectorTab, { inspectorTab = it }, project, state, viewModel)
@@ -235,11 +234,34 @@ fun StudioWorkspaceScreen(
                         InspectorContent(inspectorTab, { inspectorTab = it }, project, state, viewModel)
                     }
                 } else {
-                    // Quick Actor & Camera strip directly under transport for instant mobile directing
+                    // Quick Style, Pose, Actor & Camera strip directly under transport for instant mobile directing
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        item {
+                            StudioSelectChip(
+                                label = "Style & Toon",
+                                selected = inspectorTab == InspectorTab.STYLE && showInspectorSheet,
+                                accent = StudioAccentPrimary,
+                                onClick = {
+                                    inspectorTab = InspectorTab.STYLE
+                                    showInspectorSheet = true
+                                },
+                                modifier = Modifier.testTag("quick_style_inspector_chip")
+                            )
+                        }
+                        item {
+                            StudioSelectChip(
+                                label = "Poses",
+                                selected = inspectorTab == InspectorTab.ANIMATION && showInspectorSheet,
+                                accent = StudioAccentSecondary,
+                                onClick = {
+                                    inspectorTab = InspectorTab.ANIMATION
+                                    showInspectorSheet = true
+                                }
+                            )
+                        }
                         items(project.characters, key = { it.id }) { ch ->
                             StudioSelectChip(
                                 label = ch.name,
@@ -288,6 +310,20 @@ private fun ViewportActionStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        item {
+            val activeStyle = project.styleConfig.animationStyle
+            StudioSelectChip(
+                label = activeStyle.shortLabel,
+                selected = true,
+                accent = StudioAccentPrimary,
+                onClick = {
+                    val styles = AnimationStyle.entries
+                    val next = styles[(activeStyle.ordinal + 1) % styles.size]
+                    viewModel.selectAnimationStyle(next)
+                },
+                modifier = Modifier.testTag("viewport_animation_style_chip")
+            )
+        }
         item {
             StudioSelectChip(
                 label = "Grid",
@@ -538,13 +574,13 @@ private fun InspectorContent(
     viewModel: StudioViewModel
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-            InspectorTab.entries.forEach { t ->
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            items(InspectorTab.entries) { t ->
                 StudioSelectChip(
                     label = t.label,
                     selected = tab == t,
                     onClick = { onSelectTab(t) },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.testTag("inspector_tab_${t.name.lowercase()}")
                 )
             }
         }
@@ -554,6 +590,10 @@ private fun InspectorContent(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             when (tab) {
+                InspectorTab.STYLE -> {
+                    styleInspectorItems(project = project, viewModel = viewModel)
+                }
+
                 InspectorTab.ACTOR -> {
                     val selectedChar: CharacterProfile? = project.characters.firstOrNull { it.id == state.selectedCharacterId }
                         ?: project.characters.firstOrNull()
@@ -604,7 +644,7 @@ private fun InspectorContent(
                             )
                         }
                         item {
-                            Text("Default Animation", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                            Text("Default Pose", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
                             Spacer(Modifier.height(4.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(AnimationState.entries) { anim ->
@@ -633,138 +673,22 @@ private fun InspectorContent(
                     }
                 }
 
-                InspectorTab.CAMERA -> {
-                    val cam = project.cameraConfig
+                InspectorTab.ANIMATION -> {
                     item {
-                        Text("Camera Preset", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(CameraPreset.entries) { preset ->
-                                StudioSelectChip(
-                                    label = preset.displayName,
-                                    selected = cam.preset == preset,
-                                    onClick = { viewModel.updateCameraConfig(cam.copy(preset = preset), overrideTimeline = false) }
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        Text("Movement", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(CameraMovement.entries) { move ->
-                                StudioSelectChip(
-                                    label = move.displayName,
-                                    selected = cam.movement == move,
-                                    accent = StudioAccentSecondary,
-                                    onClick = { viewModel.updateCameraConfig(cam.copy(movement = move), overrideTimeline = false) }
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        Text("Target Character", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            item {
-                                StudioSelectChip(
-                                    label = "Center",
-                                    selected = cam.targetCharacterName == null,
-                                    onClick = { viewModel.updateCameraConfig(cam.copy(targetCharacterName = null)) }
-                                )
-                            }
-                            items(project.characters) { ch ->
-                                StudioSelectChip(
-                                    label = ch.name,
-                                    selected = cam.targetCharacterName == ch.name,
-                                    onClick = { viewModel.updateCameraConfig(cam.copy(targetCharacterName = ch.name)) }
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        StudioSliderRow(
-                            label = "Field of View",
-                            value = cam.fov,
-                            valueRange = 28f..68f,
-                            onValueChange = { viewModel.updateCameraConfig(cam.copy(fov = it)) },
-                            valueDisplay = "${cam.fov.toInt()}°"
+                        AnimationPoseInspectorContent(
+                            project = project,
+                            state = state,
+                            viewModel = viewModel
                         )
-                        StudioSliderRow(
-                            label = "Orbit Distance",
-                            value = cam.distance,
-                            valueRange = 2.5f..16f,
-                            onValueChange = { viewModel.updateCameraConfig(cam.copy(distance = it)) },
-                            valueDisplay = "${"%.1f".format(cam.distance)}m"
-                        )
-                    }
-                    item {
-                        Button(
-                            onClick = {
-                                viewModel.addCameraKeyframeAtPlayhead(cam.preset, cam.movement, cam.targetCharacterName)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = StudioAccentSecondary),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().height(44.dp)
-                        ) {
-                            Icon(Icons.Outlined.AddAPhoto, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Keyframe Camera at ${formatTimecode(state.playbackTimeSec)}", color = StudioBgPrimary, fontWeight = FontWeight.SemiBold)
-                        }
                     }
                 }
 
+                InspectorTab.CAMERA -> {
+                    cameraInspectorItems(project = project, state = state, viewModel = viewModel)
+                }
+
                 InspectorTab.SCENE -> {
-                    item {
-                        Text("Environment", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(EnvironmentPreset.entries) { env ->
-                                StudioSelectChip(
-                                    label = env.displayName,
-                                    selected = project.activeEnvironment == env,
-                                    onClick = { viewModel.selectEnvironment(env) }
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        Text("Lighting Mood", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(LightingPreset.entries) { lp ->
-                                StudioSelectChip(
-                                    label = lp.displayName,
-                                    selected = project.lighting.preset == lp,
-                                    accent = StudioAccentSecondary,
-                                    onClick = { viewModel.selectLightingPreset(lp) }
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        StudioSliderRow(
-                            label = "Sunlight",
-                            value = project.lighting.directionalIntensity,
-                            valueRange = 0.2f..1.4f,
-                            onValueChange = { viewModel.updateLighting(project.lighting.copy(directionalIntensity = it)) },
-                            valueDisplay = "${(project.lighting.directionalIntensity * 100).toInt()}%"
-                        )
-                        StudioSliderRow(
-                            label = "Ambient Fill",
-                            value = project.lighting.ambientIntensity,
-                            valueRange = 0.15f..1.0f,
-                            onValueChange = { viewModel.updateLighting(project.lighting.copy(ambientIntensity = it)) },
-                            valueDisplay = "${(project.lighting.ambientIntensity * 100).toInt()}%"
-                        )
-                        StudioSliderRow(
-                            label = "Fog Density",
-                            value = project.lighting.fogDensity,
-                            valueRange = 0f..0.05f,
-                            onValueChange = { viewModel.updateLighting(project.lighting.copy(fogDensity = it)) },
-                            valueDisplay = "${"%.3f".format(project.lighting.fogDensity)}"
-                        )
-                    }
+                    sceneInspectorItems(project = project, viewModel = viewModel)
                 }
             }
         }

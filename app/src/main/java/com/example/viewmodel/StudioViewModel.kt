@@ -9,15 +9,18 @@ import com.example.data.ProjectRepository
 import com.example.data.SampleProjectFactory
 import com.example.engine3d.EvaluatedSceneFrame
 import com.example.engine3d.SceneEvaluator
+import com.example.engine3d.ScenePaletteEngine
 import com.example.export.ExportFailureException
 import com.example.export.ExportFailureKind
 import com.example.export.ExportProgress
 import com.example.export.ExportResultInfo
 import com.example.export.VideoExporter
-import com.example.model.ResolutionPreset
-import com.example.model.VideoQualityTier
+import com.example.model.AnimationEasing
+import com.example.model.AnimationState
+import com.example.model.AnimationStyle
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
+import com.example.model.BodyProportionPreset
 import com.example.model.CameraConfig
 import com.example.model.CameraMovement
 import com.example.model.CameraPreset
@@ -25,18 +28,26 @@ import com.example.model.CharacterPresetType
 import com.example.model.CharacterProfile
 import com.example.model.EnvironmentPreset
 import com.example.model.ExportSettings
+import com.example.model.FacialExpression
+import com.example.model.HeadProportionPreset
 import com.example.model.LanguageVersion
 import com.example.model.LightingConfig
 import com.example.model.LightingPreset
 import com.example.model.LipSyncSettings
+import com.example.model.OutfitColorPreset
+import com.example.model.PoseSequenceStep
 import com.example.model.PreviewQuality
 import com.example.model.PropType
+import com.example.model.ResolutionPreset
+import com.example.model.SceneColorPalette
 import com.example.model.SceneProp
 import com.example.model.ScriptDiagnostic
 import com.example.model.StoryProject
+import com.example.model.StyleRenderConfig
 import com.example.model.SubtitleStyle
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
+import com.example.model.VideoQualityTier
 import com.example.script.ScriptEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -495,23 +506,141 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Following timeline camera director")
     }
 
-    fun addCameraKeyframeAtPlayhead(preset: CameraPreset, movement: CameraMovement, targetName: String?) {
+    fun addCameraKeyframeAtPlayhead(
+        preset: CameraPreset,
+        movement: CameraMovement,
+        targetName: String?,
+        speed: Float = 1.0f,
+        zoom: Float = 1.0f,
+        rotationDeg: Float = 0f,
+        fov: Float? = null,
+        durationSec: Float = 3.0f
+    ) {
         val t = _uiState.value.playbackTimeSec
-        val label = if (targetName != null) "${preset.displayName} → $targetName" else preset.displayName
+        val moveTag = if (movement != CameraMovement.STATIC) " · ${movement.displayName}" else ""
+        val label = if (targetName != null) "${preset.displayName}$moveTag → $targetName" else "${preset.displayName}$moveTag"
         val newEvent = TimelineEvent(
             trackType = TrackType.CAMERA,
             label = label,
             startTimeSec = t,
-            durationSec = 2.5f,
+            durationSec = durationSec.coerceIn(0.5f, 12f),
             cameraPreset = preset,
             cameraMovement = movement,
-            cameraTarget = targetName
+            cameraTarget = targetName,
+            cameraSpeed = speed.coerceIn(0.25f, 2.5f),
+            cameraZoom = zoom.coerceIn(0.6f, 1.8f),
+            cameraRotationDeg = rotationDeg,
+            cameraFov = fov
         )
         updateActiveProject { p ->
             p.copy(timelineEvents = (p.timelineEvents + newEvent).sortedBy { it.startTimeSec })
         }
         _uiState.update { it.copy(selectedEventId = newEvent.id, manualCameraOverride = false) }
         showToast("Added camera keyframe at ${"%.1f".format(t)}s")
+    }
+
+    // --- Animation Style, Toon/Outline & Color Palette System ---
+
+    fun selectAnimationStyle(style: AnimationStyle) {
+        updateActiveProject { p ->
+            val cur = p.styleConfig
+            val next = when (style) {
+                AnimationStyle.LOW_POLY_3D -> cur.copy(
+                    animationStyle = style,
+                    outlinesEnabled = true,
+                    outlineThickness = 0.85f,
+                    toonShadingIntensity = 0.45f,
+                    shadowIntensity = 0.45f,
+                    flatShadingEnabled = false
+                )
+                AnimationStyle.LAYERED_2_5D -> cur.copy(
+                    animationStyle = style,
+                    outlinesEnabled = true,
+                    outlineThickness = 1.05f,
+                    toonShadingIntensity = 0.65f,
+                    parallaxStrength = cur.parallaxStrength.coerceAtLeast(0.85f)
+                )
+                AnimationStyle.CEL_TOON_3D -> cur.copy(
+                    animationStyle = style,
+                    outlinesEnabled = true,
+                    outlineThickness = 1.25f,
+                    toonShadingIntensity = 0.90f,
+                    shadowIntensity = 0.62f
+                )
+            }
+            p.copy(styleConfig = next)
+        }
+        showToast("Animation Style: ${style.displayName}")
+    }
+
+    fun updateStyleConfig(config: StyleRenderConfig, recordUndo: Boolean = false) {
+        updateActiveProject(recordUndo = recordUndo) { it.copy(styleConfig = config) }
+    }
+
+    fun applyColorPalette(palette: SceneColorPalette) {
+        updateActiveProject { p -> ScenePaletteEngine.applyPalette(p, palette) }
+        showToast("Applied '${palette.displayName}' palette")
+    }
+
+    // --- Pose Keyframes & Multi-Pose Sequences ---
+
+    fun addPoseKeyframeAtPlayhead(
+        characterName: String,
+        animation: AnimationState,
+        expression: FacialExpression?,
+        durationSec: Float = 1.6f,
+        easing: AnimationEasing = AnimationEasing.SNAPPY_CARTOON,
+        intensity: Float = 1.0f,
+        holdPose: Boolean = false
+    ) {
+        val t = _uiState.value.playbackTimeSec
+        val newEvent = TimelineEvent(
+            trackType = TrackType.CHARACTER,
+            label = "$characterName: ${animation.displayName}",
+            startTimeSec = t,
+            durationSec = durationSec.coerceIn(0.3f, 10f),
+            characterName = characterName,
+            animation = animation,
+            expression = expression,
+            easing = easing,
+            movementIntensity = intensity.coerceIn(0.3f, 1.8f),
+            holdPose = holdPose
+        )
+        updateActiveProject { p ->
+            p.copy(timelineEvents = (p.timelineEvents + newEvent).sortedBy { it.startTimeSec })
+        }
+        _uiState.update { it.copy(selectedEventId = newEvent.id) }
+        showToast("Keyframed $characterName (${animation.displayName}) at ${"%.1f".format(t)}s")
+    }
+
+    fun addPoseSequenceAtPlayhead(
+        characterName: String,
+        steps: List<PoseSequenceStep>,
+        sequenceName: String = "Custom Sequence"
+    ) {
+        if (steps.isEmpty()) return
+        var cursor = _uiState.value.playbackTimeSec
+        val newEvents = steps.map { step ->
+            val ev = TimelineEvent(
+                trackType = TrackType.CHARACTER,
+                label = "$characterName: ${step.animation.displayName}",
+                startTimeSec = cursor,
+                durationSec = step.durationSec.coerceIn(0.3f, 8f),
+                characterName = characterName,
+                animation = step.animation,
+                expression = step.expression,
+                easing = step.easing,
+                movementIntensity = step.intensity.coerceIn(0.3f, 1.8f),
+                holdPose = step.holdPose
+            )
+            cursor += ev.durationSec
+            ev
+        }
+        updateActiveProject { p ->
+            p.copy(timelineEvents = (p.timelineEvents + newEvents).sortedBy { it.startTimeSec })
+        }
+        _uiState.update { it.copy(selectedEventId = newEvents.first().id) }
+        showToast("Added '$sequenceName' (${steps.size} poses) for $characterName")
     }
 
     // --- Characters ---
@@ -564,6 +693,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Reset ${char.name} appearance")
     }
 
+    fun applyOutfitPreset(char: CharacterProfile, preset: OutfitColorPreset) {
+        updateCharacter(
+            char.copy(
+                shirtColorHex = preset.shirtHex,
+                pantsColorHex = preset.pantsHex,
+                shoesColorHex = preset.shoesHex,
+                accentColorHex = preset.accentHex,
+                accessoryColorHex = preset.accentHex
+            )
+        )
+        showToast("Applied ${preset.displayName} outfit")
+    }
+
+    fun applyHeadPreset(char: CharacterProfile, preset: HeadProportionPreset) {
+        updateCharacter(char.copy(headScale = preset.headScale))
+    }
+
+    fun applyBodyPreset(char: CharacterProfile, preset: BodyProportionPreset) {
+        updateCharacter(char.copy(torsoWidth = preset.torsoWidth, limbLength = preset.limbLength))
+    }
+
     // --- Environment & Props ---
 
     fun selectEnvironment(env: EnvironmentPreset) {
@@ -581,11 +731,48 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectLightingPreset(preset: LightingPreset) {
         val cfg = SceneEvaluator.lightingPresetDefaults(preset)
-        updateActiveProject { it.copy(lighting = cfg) }
+        updateActiveProject { p ->
+            p.copy(
+                lighting = cfg.copy(
+                    skyTopColorHex = p.lighting.skyTopColorHex,
+                    groundColorHex = p.lighting.groundColorHex,
+                    backgroundColorHex = p.lighting.backgroundColorHex
+                )
+            )
+        }
     }
 
     fun updateLighting(config: LightingConfig) {
         updateActiveProject(recordUndo = false) { it.copy(lighting = config) }
+    }
+
+    fun updateEnvironmentColors(
+        skyTopHex: String? = null,
+        groundHex: String? = null,
+        backgroundHex: String? = null
+    ) {
+        updateActiveProject { p ->
+            p.copy(
+                lighting = p.lighting.copy(
+                    skyTopColorHex = skyTopHex ?: p.lighting.skyTopColorHex,
+                    groundColorHex = groundHex ?: p.lighting.groundColorHex,
+                    backgroundColorHex = backgroundHex ?: p.lighting.backgroundColorHex
+                )
+            )
+        }
+    }
+
+    fun resetEnvironmentColors() {
+        updateActiveProject { p ->
+            p.copy(
+                lighting = p.lighting.copy(
+                    skyTopColorHex = null,
+                    groundColorHex = null,
+                    backgroundColorHex = null
+                )
+            )
+        }
+        showToast("Reset scene colors to preset defaults")
     }
 
     fun selectProp(id: String?) = _uiState.update { it.copy(selectedPropId = id) }

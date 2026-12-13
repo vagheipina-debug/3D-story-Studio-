@@ -4,24 +4,32 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.example.model.AccessoryType
+import com.example.model.AnimationStyle
 import com.example.model.CharacterProfile
 import com.example.model.EnvironmentPreset
+import com.example.model.EyeStyle
 import com.example.model.FacialExpression
 import com.example.model.HairStyle
 import com.example.model.LightingPreset
+import com.example.model.MouthStyle
+import com.example.model.PreviewQuality
+import com.example.model.StyleRenderConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Hardware-accelerated OpenGL ES 2.0 3D renderer for 3D Story Studio.
- * Powers both live interactive GLSurfaceView viewports (Studio + Character Creator)
- * and offscreen deterministic MP4 video export frames.
+ * Hardware-accelerated OpenGL ES 2.0 renderer supporting:
+ * - STYLE A: Stylized Low-Poly / Blocky 3D (exaggerated cartoon proportions, soft-gradient + rim lighting)
+ * - STYLE B: 2.5D Layered / Cutout (multi-plane parallax depth, subtle character turnout & framing layers)
+ * - STYLE C: Cel-Shaded / Toon 3D (stepped cel shading, specular highlights & distance-compensated dark ink outlines)
+ * Powers both live GLSurfaceView preview and deterministic offline MP4 export identically.
  */
 class StudioGLRenderer(
     private val turntableMode: Boolean = false
@@ -29,21 +37,24 @@ class StudioGLRenderer(
 
     private val frameRef = AtomicReference<EvaluatedSceneFrame?>()
     private val previewCharacterRef = AtomicReference<CharacterProfile?>()
+    private val previewStyleRef = AtomicReference(StyleRenderConfig())
 
     @Volatile var turntableYawDeg: Float = 22f
-    @Volatile var turntableZoom: Float = 3.6f
+    @Volatile var turntableZoom: Float = 3.5f
     @Volatile var turntableTimeSec: Float = 0f
 
     private var viewportWidth = 720
     private var viewportHeight = 1280
 
     private var boxProgram = 0
+    private var outlineProgram = 0
     private var skyProgram = 0
     private var cubeBuffer: FloatBuffer? = null
     private var quadBuffer: FloatBuffer? = null
 
     private var cachedEnvPreset: EnvironmentPreset? = null
     private var cachedEnvParts: List<BoxPart> = emptyList()
+    private var cachedForegroundParts: List<BoxPart> = emptyList()
 
     private val viewMatrix = FloatArray(16)
     private val projMatrix = FloatArray(16)
@@ -52,7 +63,7 @@ class StudioGLRenderer(
     private val mvpMatrix = FloatArray(16)
     private val normalMatrix = FloatArray(16)
 
-    // Shader handles
+    // Main stylized/toon shader handles
     private var aPos = 0
     private var aNormal = 0
     private var uMvp = 0
@@ -65,18 +76,39 @@ class StudioGLRenderer(
     private var uFogColor = 0
     private var uFogDensity = 0
     private var uCameraPos = 0
+    private var uStyleMode = 0
+    private var uToonIntensity = 0
+    private var uShadowIntensity = 0
+    private var uFlatShading = 0
+    private var uSpecularBoost = 0
 
+    // Distance-compensated inverted-hull outline shader handles
+    private var outAPos = 0
+    private var outANormal = 0
+    private var outUMvp = 0
+    private var outUColor = 0
+    private var outUWidth = 0
+
+    // Sky shader handles
     private var skyAPos = 0
     private var skyTopColor = 0
     private var skyBottomColor = 0
     private var skyFadeAlpha = 0
 
+    // Per-frame active outline state (avoids redundant state changes)
+    private var outlinePassActive = false
+    private var currentOutlineWidth = 0.012f
+    private var outlineR = 0.07f
+    private var outlineG = 0.08f
+    private var outlineB = 0.12f
+
     fun updateFrame(frame: EvaluatedSceneFrame) {
         frameRef.set(frame)
     }
 
-    fun updatePreviewCharacter(char: CharacterProfile?) {
+    fun updatePreviewCharacter(char: CharacterProfile?, style: StyleRenderConfig = StyleRenderConfig()) {
         previewCharacterRef.set(char)
+        previewStyleRef.set(style)
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -103,6 +135,18 @@ class StudioGLRenderer(
         uFogColor = GLES20.glGetUniformLocation(boxProgram, "uFogColor")
         uFogDensity = GLES20.glGetUniformLocation(boxProgram, "uFogDensity")
         uCameraPos = GLES20.glGetUniformLocation(boxProgram, "uCameraPos")
+        uStyleMode = GLES20.glGetUniformLocation(boxProgram, "uStyleMode")
+        uToonIntensity = GLES20.glGetUniformLocation(boxProgram, "uToonIntensity")
+        uShadowIntensity = GLES20.glGetUniformLocation(boxProgram, "uShadowIntensity")
+        uFlatShading = GLES20.glGetUniformLocation(boxProgram, "uFlatShading")
+        uSpecularBoost = GLES20.glGetUniformLocation(boxProgram, "uSpecularBoost")
+
+        outlineProgram = createProgram(OUTLINE_VERTEX_SHADER, OUTLINE_FRAGMENT_SHADER)
+        outAPos = GLES20.glGetAttribLocation(outlineProgram, "aPosition")
+        outANormal = GLES20.glGetAttribLocation(outlineProgram, "aNormal")
+        outUMvp = GLES20.glGetUniformLocation(outlineProgram, "uMVP")
+        outUColor = GLES20.glGetUniformLocation(outlineProgram, "uOutlineColor")
+        outUWidth = GLES20.glGetUniformLocation(outlineProgram, "uOutlineWidth")
 
         skyProgram = createProgram(SKY_VERTEX_SHADER, SKY_FRAGMENT_SHADER)
         skyAPos = GLES20.glGetAttribLocation(skyProgram, "aPosition")
@@ -137,11 +181,16 @@ class StudioGLRenderer(
     fun renderSceneFrame(frame: EvaluatedSceneFrame) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
+        val style = frame.styleConfig
+        val quality = frame.previewQuality
+        val is25D = style.animationStyle == AnimationStyle.LAYERED_2_5D
+        val isToon = style.animationStyle == AnimationStyle.CEL_TOON_3D
+
         val (topSky, bottomSky, lightDir, lightCol) = resolveAtmosphere(frame)
         drawSkyGradient(topSky, bottomSky, 0f)
 
         val aspect = viewportWidth.toFloat() / viewportHeight.toFloat()
-        Matrix.perspectiveM(projMatrix, 0, frame.camera.fov, aspect, 0.2f, 90f)
+        Matrix.perspectiveM(projMatrix, 0, frame.camera.fov, aspect, 0.2f, 95f)
         Matrix.setLookAtM(
             viewMatrix, 0,
             frame.camera.eye.x, frame.camera.eye.y, frame.camera.eye.z,
@@ -150,22 +199,62 @@ class StudioGLRenderer(
         )
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        GLES20.glUseProgram(boxProgram)
-        bindCubeVertexAttribs()
-        GLES20.glUniform3f(uLightDir, lightDir.x, lightDir.y, lightDir.z)
-        GLES20.glUniform3f(uLightColor, lightCol.x * frame.lighting.directionalIntensity, lightCol.y * frame.lighting.directionalIntensity, lightCol.z * frame.lighting.directionalIntensity)
-        GLES20.glUniform1f(uAmbient, frame.lighting.ambientIntensity)
-        GLES20.glUniform3f(uFogColor, bottomSky.x, bottomSky.y, bottomSky.z)
-        GLES20.glUniform1f(uFogDensity, frame.lighting.fogDensity)
-        GLES20.glUniform3f(uCameraPos, frame.camera.eye.x, frame.camera.eye.y, frame.camera.eye.z)
+        // Configure main shader uniforms according to Animation Style & Performance Mode
+        val styleModeFloat = when (style.animationStyle) {
+            AnimationStyle.LOW_POLY_3D -> 0f
+            AnimationStyle.LAYERED_2_5D -> 1f
+            AnimationStyle.CEL_TOON_3D -> 2f
+        }
+        val effectiveToon = when {
+            quality == PreviewQuality.LOW && !isToon -> 0f
+            isToon -> style.toonShadingIntensity.coerceIn(0.45f, 1f)
+            else -> style.toonShadingIntensity * 0.6f
+        }
+        val effectiveLightScale = style.lightingIntensity.coerceIn(0.4f, 1.6f)
+        val effectiveSpecular = when (quality) {
+            PreviewQuality.LOW -> 0f
+            PreviewQuality.MEDIUM -> if (isToon) 0.26f else 0.14f
+            PreviewQuality.HIGH -> if (isToon) 0.42f else 0.24f
+        }
+        val effectiveFlat = if (style.flatShadingEnabled || quality == PreviewQuality.LOW) 1f else 0f
 
-        // 1. Environment Geometry
+        configureMainShader(
+            lightDir = lightDir,
+            lightCol = lightCol,
+            dirIntensity = frame.lighting.directionalIntensity * effectiveLightScale,
+            ambient = (frame.lighting.ambientIntensity * (0.85f + 0.15f * effectiveLightScale)).coerceIn(0.2f, 1.0f),
+            fogColor = bottomSky,
+            fogDensity = if (is25D) frame.lighting.fogDensity * 0.85f else frame.lighting.fogDensity,
+            camPos = frame.camera.eye,
+            styleMode = styleModeFloat,
+            toonIntensity = effectiveToon,
+            shadowIntensity = style.shadowIntensity.coerceIn(0.1f, 1f),
+            flatShading = effectiveFlat,
+            specularBoost = effectiveSpecular
+        )
+
+        // Configure outline parameters
+        val drawCharOutlines = style.outlinesEnabled || isToon
+        val drawPropOutlines = drawCharOutlines && quality != PreviewQuality.LOW && (isToon || style.outlineThickness >= 0.8f)
+        val (oR, oG, oB) = WorldGeometry.hexToRgb(style.outlineColorHex, Triple(0.07f, 0.08f, 0.12f))
+        outlineR = oR; outlineG = oG; outlineB = oB
+        val qualityThicknessScale = if (quality == PreviewQuality.LOW) 0.8f else 1.0f
+        currentOutlineWidth = (0.0085f * style.outlineThickness.coerceIn(0.35f, 2.2f) * qualityThicknessScale)
+
+        // 1. Environment Geometry (cached per preset, with custom Ground/Backdrop color overrides & 2.5D parallax)
         if (cachedEnvPreset != frame.environment) {
             cachedEnvPreset = frame.environment
             cachedEnvParts = WorldGeometry.buildEnvironment(frame.environment)
+            cachedForegroundParts = WorldGeometry.build25DForegroundFrame(frame.environment)
         }
+        val groundOverride = frame.lighting.groundColorHex?.let { WorldGeometry.hexToRgb(it) }
+        val backdropOverride = frame.lighting.backgroundColorHex?.let { WorldGeometry.hexToRgb(it) }
+        val camParallaxX = frame.camera.eye.x * 0.28f * style.parallaxStrength.coerceIn(0f, 1.8f)
+        val camParallaxY = (frame.camera.eye.y - 2.4f) * 0.08f * style.parallaxStrength.coerceIn(0f, 1.8f)
+
         for (part in cachedEnvParts) {
-            drawBoxPart(part)
+            if (quality == PreviewQuality.LOW && part.role == PartRole.DETAIL) continue
+            drawEnvironmentBoxPart(part, is25D, camParallaxX, camParallaxY, groundOverride, backdropOverride)
         }
 
         // 2. Subtle Studio Floor Grid when enabled
@@ -177,16 +266,31 @@ class StudioGLRenderer(
         for (prop in frame.props) {
             val parts = WorldGeometry.buildPropParts(prop)
             for (part in parts) {
-                drawPropPart(prop.x, prop.y, prop.z, prop.rotationY, part)
+                drawPropPart(prop.x, prop.y, prop.z, prop.rotationY, part, is25D, drawPropOutlines)
             }
         }
 
-        // 4. Articulated Blocky Characters
+        // 4. Articulated Stylized Characters (with optional inverted-hull outlines)
+        val shadowsOn = frame.shadowsEnabled && quality != PreviewQuality.LOW
         for (ec in frame.characters) {
-            drawEvaluatedCharacter(ec, frame.shadowsEnabled, ec.profile.id == frame.selectedCharacterId)
+            drawEvaluatedCharacter(
+                ec = ec,
+                shadowsEnabled = shadowsOn,
+                shadowStrength = style.shadowIntensity,
+                isSelected = ec.profile.id == frame.selectedCharacterId,
+                is25D = is25D,
+                drawOutlines = drawCharOutlines
+            )
         }
 
-        // 5. Transition fade overlay
+        // 5. 2.5D Layered Cutout Foreground Parallax Frame
+        if (is25D) {
+            for (part in cachedForegroundParts) {
+                drawEnvironmentBoxPart(part, is25D = true, camParallaxX, camParallaxY, null, null)
+            }
+        }
+
+        // 6. Transition fade overlay
         if (frame.transitionFadeAlpha > 0.01f) {
             drawSkyGradient(Vec3(0f, 0f, 0f), Vec3(0f, 0f, 0f), frame.transitionFadeAlpha)
         }
@@ -194,9 +298,10 @@ class StudioGLRenderer(
 
     private fun drawCharacterTurntable() {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        drawSkyGradient(Vec3(0.08f, 0.11f, 0.18f), Vec3(0.14f, 0.17f, 0.26f), 0f)
+        drawSkyGradient(Vec3(0.08f, 0.11f, 0.19f), Vec3(0.15f, 0.19f, 0.30f), 0f)
 
         val char = previewCharacterRef.get() ?: return
+        val style = previewStyleRef.get()
         val aspect = viewportWidth.toFloat() / viewportHeight.toFloat()
         Matrix.perspectiveM(projMatrix, 0, 42f, aspect, 0.2f, 50f)
 
@@ -207,20 +312,35 @@ class StudioGLRenderer(
         Matrix.setLookAtM(viewMatrix, 0, eyeX, 1.55f, eyeZ, 0f, 1.15f, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
-        GLES20.glUseProgram(boxProgram)
-        bindCubeVertexAttribs()
-        GLES20.glUniform3f(uLightDir, 0.45f, 0.8f, 0.55f)
-        GLES20.glUniform3f(uLightColor, 0.96f, 0.94f, 0.92f)
-        GLES20.glUniform1f(uAmbient, 0.56f)
-        GLES20.glUniform3f(uFogColor, 0.14f, 0.17f, 0.26f)
-        GLES20.glUniform1f(uFogDensity, 0.01f)
-        GLES20.glUniform3f(uCameraPos, eyeX, 1.55f, eyeZ)
+        val styleModeFloat = when (style.animationStyle) {
+            AnimationStyle.LOW_POLY_3D -> 0f
+            AnimationStyle.LAYERED_2_5D -> 1f
+            AnimationStyle.CEL_TOON_3D -> 2f
+        }
+        configureMainShader(
+            lightDir = Vec3(0.45f, 0.82f, 0.55f),
+            lightCol = Vec3(0.98f, 0.96f, 0.93f),
+            dirIntensity = 1.0f * style.lightingIntensity,
+            ambient = 0.58f,
+            fogColor = Vec3(0.15f, 0.19f, 0.30f),
+            fogDensity = 0.008f,
+            camPos = Vec3(eyeX, 1.55f, eyeZ),
+            styleMode = styleModeFloat,
+            toonIntensity = style.toonShadingIntensity,
+            shadowIntensity = style.shadowIntensity,
+            flatShading = if (style.flatShadingEnabled) 1f else 0f,
+            specularBoost = 0.28f
+        )
+
+        val (oR, oG, oB) = WorldGeometry.hexToRgb(style.outlineColorHex, Triple(0.07f, 0.08f, 0.12f))
+        outlineR = oR; outlineG = oG; outlineB = oB
+        currentOutlineWidth = 0.009f * style.outlineThickness.coerceIn(0.35f, 2.2f)
 
         // Turntable Pedestal
         drawBox(0f, -0.09f, 0f, 2.2f, 0.18f, 2.2f, 0.15f, 0.19f, 0.27f, 0f)
         drawBox(0f, 0.005f, 0f, 2.26f, 0.025f, 2.26f, 0.39f, 0.52f, 1.0f, 0.55f)
 
-        val mouth = if (char.defaultAnimation.name == "TALK") kotlin.math.abs(sin(turntableTimeSec * 8f)) * 0.7f else 0f
+        val mouth = if (char.defaultAnimation.name == "TALK") abs(sin(turntableTimeSec * 8f)) * 0.7f else 0f
         val pose = SceneEvaluator.computePose(char.defaultAnimation, turntableTimeSec * char.animationSpeed, mouth)
         val evaluated = EvaluatedCharacter(
             profile = char,
@@ -233,20 +353,61 @@ class StudioGLRenderer(
             pose = pose,
             mouthOpen = mouth
         )
-        drawEvaluatedCharacter(evaluated, shadowsEnabled = true, isSelected = false)
+        drawEvaluatedCharacter(
+            ec = evaluated,
+            shadowsEnabled = true,
+            shadowStrength = style.shadowIntensity,
+            isSelected = false,
+            is25D = style.animationStyle == AnimationStyle.LAYERED_2_5D,
+            drawOutlines = style.outlinesEnabled || style.animationStyle == AnimationStyle.CEL_TOON_3D
+        )
+    }
+
+    private fun configureMainShader(
+        lightDir: Vec3,
+        lightCol: Vec3,
+        dirIntensity: Float,
+        ambient: Float,
+        fogColor: Vec3,
+        fogDensity: Float,
+        camPos: Vec3,
+        styleMode: Float,
+        toonIntensity: Float,
+        shadowIntensity: Float,
+        flatShading: Float,
+        specularBoost: Float
+    ) {
+        outlinePassActive = false
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glUseProgram(boxProgram)
+        bindCubeVertexAttribs(aPos, aNormal)
+        GLES20.glUniform3f(uLightDir, lightDir.x, lightDir.y, lightDir.z)
+        GLES20.glUniform3f(uLightColor, lightCol.x * dirIntensity, lightCol.y * dirIntensity, lightCol.z * dirIntensity)
+        GLES20.glUniform1f(uAmbient, ambient)
+        GLES20.glUniform3f(uFogColor, fogColor.x, fogColor.y, fogColor.z)
+        GLES20.glUniform1f(uFogDensity, fogDensity)
+        GLES20.glUniform3f(uCameraPos, camPos.x, camPos.y, camPos.z)
+        GLES20.glUniform1f(uStyleMode, styleMode)
+        GLES20.glUniform1f(uToonIntensity, toonIntensity)
+        GLES20.glUniform1f(uShadowIntensity, shadowIntensity)
+        GLES20.glUniform1f(uFlatShading, flatShading)
+        GLES20.glUniform1f(uSpecularBoost, specularBoost)
     }
 
     private fun drawEvaluatedCharacter(
         ec: EvaluatedCharacter,
         shadowsEnabled: Boolean,
-        isSelected: Boolean
+        shadowStrength: Float,
+        isSelected: Boolean,
+        is25D: Boolean,
+        drawOutlines: Boolean
     ) {
         val c = ec.profile
         val p = ec.pose
         val s = c.scale.coerceIn(0.6f, 1.6f)
         val limb = c.limbLength.coerceIn(0.8f, 1.25f)
         val tw = c.torsoWidth.coerceIn(0.8f, 1.3f)
-        val hs = c.headScale.coerceIn(0.8f, 1.3f)
+        val hs = c.headScale.coerceIn(0.82f, 1.38f)
 
         val (skinR, skinG, skinB) = WorldGeometry.hexToRgb(c.skinColorHex)
         val (hairR, hairG, hairB) = WorldGeometry.hexToRgb(c.hairColorHex)
@@ -255,175 +416,254 @@ class StudioGLRenderer(
         val (pantsR, pantsG, pantsB) = WorldGeometry.hexToRgb(c.pantsColorHex)
         val (shoesR, shoesG, shoesB) = WorldGeometry.hexToRgb(c.shoesColorHex)
         val (accR, accG, accB) = WorldGeometry.hexToRgb(c.accessoryColorHex)
+        val (trimR, trimG, trimB) = WorldGeometry.hexToRgb(c.accentColorHex, Triple(1f, 0.82f, 0.4f))
 
-        // Ground contact shadow + selection ring
+        // Ground contact shadow + selection ring (only in main pass)
         if (shadowsEnabled) {
-            drawBox(ec.worldX, 0.015f, ec.worldZ, 0.95f * s, 0.015f, 0.85f * s, 0.03f, 0.04f, 0.06f, 0f, alpha = 0.42f)
+            val shadowAlpha = (0.20f + shadowStrength * 0.45f).coerceIn(0.16f, 0.65f)
+            drawBox(ec.worldX, 0.015f, ec.worldZ, 1.02f * s, 0.015f, 0.88f * s, 0.03f, 0.04f, 0.07f, 0f, alpha = shadowAlpha)
         }
         if (isSelected) {
-            drawBox(ec.worldX, 0.025f, ec.worldZ, 1.25f * s, 0.02f, 1.25f * s, 0.39f, 0.52f, 1.0f, 0.85f, alpha = 0.55f)
+            drawBox(ec.worldX, 0.025f, ec.worldZ, 1.28f * s, 0.02f, 1.28f * s, 0.39f, 0.52f, 1.0f, 0.85f, alpha = 0.55f)
         }
 
         val root = FloatArray(16)
         Matrix.setIdentityM(root, 0)
         Matrix.translateM(root, 0, ec.worldX, ec.worldY + p.bobY * s, ec.worldZ)
-        Matrix.rotateM(root, 0, ec.rotationY, 0f, 1f, 0f)
-        Matrix.scaleM(root, 0, s, s, s)
+        // Subtle 2.5D turnout & slight depth compression in Layered Cutout style
+        val effectiveRotY = if (is25D) ec.rotationY * 0.45f + sin(p.bobY * 10f) * 4f else ec.rotationY
+        Matrix.rotateM(root, 0, effectiveRotY, 0f, 1f, 0f)
+        val zScale = if (is25D) s * 0.62f else s
+        Matrix.scaleM(root, 0, s, s, zScale)
 
         val legH = 0.68f * limb
         val hipY = legH + 0.08f
         val torsoH = 0.68f
-        val torsoCenterY = hipY + torsoH * 0.5f
 
-        // Left & Right Legs + Shoes
-        drawLimb(root, -0.17f * tw, hipY, 0f, p.leftLegPitch, 0f, 0.24f, legH, 0.26f, pantsR, pantsG, pantsB, shoesR, shoesG, shoesB, isLeg = true)
-        drawLimb(root, 0.17f * tw, hipY, 0f, p.rightLegPitch, 0f, 0.24f, legH, 0.26f, pantsR, pantsG, pantsB, shoesR, shoesG, shoesB, isLeg = true)
-
-        // Upper body hierarchy (torso + arms + head)
-        val upper = root.clone()
-        Matrix.translateM(upper, 0, 0f, hipY, 0f)
-        Matrix.rotateM(upper, 0, p.torsoTwist, 0f, 1f, 0f)
-        Matrix.rotateM(upper, 0, p.torsoLean, 1f, 0f, 0f)
-
-        // Torso
-        drawMatrixBox(upper, 0f, torsoH * 0.5f, 0f, 0.62f * tw, torsoH, 0.34f, shirtR, shirtG, shirtB)
-        // Belt strip
-        drawMatrixBox(upper, 0f, 0.06f, 0f, 0.64f * tw, 0.1f, 0.36f, 0.14f, 0.16f, 0.20f)
-
-        // Torso Accessories (Tie, Badge, Backpack)
-        when (c.accessory) {
-            AccessoryType.TIE -> {
-                drawMatrixBox(upper, 0f, torsoH * 0.56f, 0.18f, 0.10f, 0.42f, 0.05f, accR, accG, accB)
+        // Render silhouette pass first (front-face culled expanded hull) when outlines enabled, then shaded main pass
+        fun renderBodyPass(isOutlinePass: Boolean) {
+            if (isOutlinePass) {
+                beginOutlinePass()
+            } else if (outlinePassActive) {
+                endOutlinePass()
             }
-            AccessoryType.BADGE -> {
-                drawMatrixBox(upper, 0.18f * tw, torsoH * 0.72f, 0.18f, 0.12f, 0.12f, 0.05f, accR, accG, accB, emissive = 0.35f)
+
+            // Legs + Shoes (with bright shoe sole strip in main pass)
+            drawLimb(root, -0.17f * tw, hipY, 0f, p.leftLegPitch, 0f, 0.24f, legH, 0.26f, pantsR, pantsG, pantsB, shoesR, shoesG, shoesB, isLeg = true, outlineOnly = isOutlinePass)
+            drawLimb(root, 0.17f * tw, hipY, 0f, p.rightLegPitch, 0f, 0.24f, legH, 0.26f, pantsR, pantsG, pantsB, shoesR, shoesG, shoesB, isLeg = true, outlineOnly = isOutlinePass)
+
+            // Upper body hierarchy
+            val upper = root.clone()
+            Matrix.translateM(upper, 0, 0f, hipY, 0f)
+            Matrix.rotateM(upper, 0, p.torsoTwist, 0f, 1f, 0f)
+            Matrix.rotateM(upper, 0, p.torsoLean, 1f, 0f, 0f)
+
+            // Torso + Collar & Belt color zones
+            drawMatrixBox(upper, 0f, torsoH * 0.5f, 0f, 0.62f * tw, torsoH, 0.35f, shirtR, shirtG, shirtB)
+            if (!isOutlinePass) {
+                drawMatrixBox(upper, 0f, torsoH - 0.05f, 0.02f, 0.42f * tw, 0.09f, 0.37f, trimR, trimG, trimB)
+                drawMatrixBox(upper, 0f, 0.06f, 0f, 0.64f * tw, 0.10f, 0.37f, 0.14f, 0.16f, 0.20f)
+                drawMatrixBox(upper, 0f, 0.06f, 0.19f, 0.12f, 0.08f, 0.03f, trimR, trimG, trimB, emissive = 0.2f)
             }
-            AccessoryType.BACKPACK -> {
-                drawMatrixBox(upper, 0f, torsoH * 0.52f, -0.27f, 0.48f * tw, 0.52f, 0.24f, accR, accG, accB)
+
+            // Torso Accessories
+            when (c.accessory) {
+                AccessoryType.TIE -> if (!isOutlinePass) {
+                    drawMatrixBox(upper, 0f, torsoH * 0.54f, 0.19f, 0.10f, 0.42f, 0.05f, accR, accG, accB)
+                }
+                AccessoryType.BADGE -> if (!isOutlinePass) {
+                    drawMatrixBox(upper, 0.18f * tw, torsoH * 0.72f, 0.19f, 0.12f, 0.12f, 0.05f, accR, accG, accB, emissive = 0.35f)
+                }
+                AccessoryType.BACKPACK -> {
+                    drawMatrixBox(upper, 0f, torsoH * 0.52f, -0.28f, 0.48f * tw, 0.52f, 0.24f, accR, accG, accB)
+                }
+                else -> Unit
             }
-            else -> Unit
+
+            // Arms + Hands
+            val shoulderY = torsoH - 0.08f
+            val armH = 0.60f * limb
+            drawLimb(upper, -0.43f * tw, shoulderY, 0f, p.leftArmPitch, p.leftArmRoll, 0.20f, armH, 0.21f, shirtR * 0.94f, shirtG * 0.94f, shirtB * 0.94f, skinR, skinG, skinB, isLeg = false, outlineOnly = isOutlinePass)
+            drawLimb(upper, 0.43f * tw, shoulderY, 0f, p.rightArmPitch, p.rightArmRoll, 0.20f, armH, 0.21f, shirtR * 0.94f, shirtG * 0.94f, shirtB * 0.94f, skinR, skinG, skinB, isLeg = false, outlineOnly = isOutlinePass)
+
+            // Head hierarchy (slightly larger stylized proportions)
+            val headM = upper.clone()
+            Matrix.translateM(headM, 0, 0f, torsoH + 0.04f, 0f)
+            Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
+            Matrix.rotateM(headM, 0, p.headPitch, 1f, 0f, 0f)
+            Matrix.rotateM(headM, 0, p.headRoll, 0f, 0f, 1f)
+            Matrix.scaleM(headM, 0, hs, hs, hs)
+
+            // Neck, Head & Stylized Ears
+            drawMatrixBox(headM, 0f, 0.03f, 0f, 0.22f, 0.10f, 0.22f, skinR * 0.9f, skinG * 0.9f, skinB * 0.9f)
+            drawMatrixBox(headM, 0f, 0.31f, 0f, 0.52f, 0.52f, 0.48f, skinR, skinG, skinB)
+            drawMatrixBox(headM, -0.275f, 0.30f, 0f, 0.06f, 0.13f, 0.11f, skinR * 0.94f, skinG * 0.94f, skinB * 0.94f)
+            drawMatrixBox(headM, 0.275f, 0.30f, 0f, 0.06f, 0.13f, 0.11f, skinR * 0.94f, skinG * 0.94f, skinB * 0.94f)
+
+            // Facial features (shaded main pass only so outlines never cover eyes/mouth!)
+            if (!isOutlinePass) {
+                // Subtle stylized nose block & rosy cheeks for cartoon charm
+                drawMatrixBox(headM, 0f, 0.265f, 0.252f, 0.055f, 0.055f, 0.04f, skinR * 0.90f, skinG * 0.85f, skinB * 0.82f)
+                if (ec.expression == FacialExpression.HAPPY) {
+                    drawMatrixBox(headM, -0.17f, 0.23f, 0.244f, 0.07f, 0.04f, 0.015f, 0.96f, 0.54f, 0.58f)
+                    drawMatrixBox(headM, 0.17f, 0.23f, 0.244f, 0.07f, 0.04f, 0.015f, 0.96f, 0.54f, 0.58f)
+                }
+
+                // Eye Styles
+                val eyeScaleY = if (ec.expression == FacialExpression.SHOCKED) 1.32f else 1.0f
+                for (ex in listOf(-0.12f, 0.12f)) {
+                    when (c.eyeStyle) {
+                        EyeStyle.LARGE_CARTOON -> {
+                            drawMatrixBox(headM, ex, 0.34f, 0.244f, 0.118f, 0.105f * eyeScaleY, 0.02f, 0.98f, 0.98f, 1.0f)
+                            drawMatrixBox(headM, ex, 0.335f, 0.254f, 0.072f, 0.076f * eyeScaleY, 0.02f, eyeR, eyeG, eyeB)
+                            // Cartoon white catchlight glint
+                            drawMatrixBox(headM, ex + 0.018f, 0.355f, 0.264f, 0.024f, 0.024f, 0.012f, 1f, 1f, 1f, emissive = 0.6f)
+                        }
+                        EyeStyle.EXPRESSIVE -> {
+                            drawMatrixBox(headM, ex, 0.34f, 0.244f, 0.132f, 0.112f * eyeScaleY, 0.02f, 0.98f, 0.98f, 1.0f)
+                            drawMatrixBox(headM, ex, 0.332f, 0.254f, 0.082f, 0.088f * eyeScaleY, 0.02f, eyeR, eyeG, eyeB)
+                            drawMatrixBox(headM, ex, 0.398f, 0.256f, 0.138f, 0.022f, 0.018f, 0.08f, 0.09f, 0.12f) // Upper lash
+                            drawMatrixBox(headM, ex + 0.022f, 0.358f, 0.265f, 0.026f, 0.026f, 0.012f, 1f, 1f, 1f, emissive = 0.7f)
+                        }
+                        EyeStyle.DOT -> {
+                            drawMatrixBox(headM, ex, 0.335f, 0.248f, 0.056f, 0.062f * eyeScaleY, 0.022f, eyeR, eyeG, eyeB)
+                            drawMatrixBox(headM, ex + 0.012f, 0.350f, 0.258f, 0.016f, 0.016f, 0.010f, 1f, 1f, 1f, emissive = 0.5f)
+                        }
+                        EyeStyle.CLASSIC -> {
+                            drawMatrixBox(headM, ex, 0.335f, 0.244f, 0.10f, 0.085f * eyeScaleY, 0.02f, 0.96f, 0.97f, 0.99f)
+                            drawMatrixBox(headM, ex, 0.335f, 0.254f, 0.055f, 0.055f * eyeScaleY, 0.02f, eyeR, eyeG, eyeB)
+                        }
+                    }
+                }
+
+                // Eyebrows driven by FacialExpression
+                val browTilt = when (ec.expression) {
+                    FacialExpression.ANGRY -> 18f
+                    FacialExpression.SAD -> -14f
+                    FacialExpression.CONFUSED -> 12f
+                    else -> 0f
+                }
+                val browYOffset = when (ec.expression) {
+                    FacialExpression.SHOCKED -> 0.048f
+                    FacialExpression.ANGRY -> -0.02f
+                    else -> 0f
+                }
+                drawEyebrow(headM, -0.12f, 0.43f + browYOffset, -browTilt, hairR, hairG, hairB)
+                drawEyebrow(headM, 0.12f, 0.43f + browYOffset, if (ec.expression == FacialExpression.CONFUSED) -8f else browTilt, hairR, hairG, hairB)
+
+                // Mouth Styles + Lip-Sync opening
+                val styleWMult = when (c.mouthStyle) {
+                    MouthStyle.SMILE_BAR -> 1.08f
+                    MouthStyle.BLOCKY -> 1.0f
+                    MouthStyle.COMPACT -> 0.72f
+                    MouthStyle.BOLD -> 1.24f
+                }
+                val baseMouthH = when (ec.expression) {
+                    FacialExpression.SHOCKED -> 0.095f
+                    FacialExpression.HAPPY -> 0.062f
+                    else -> 0.030f
+                }
+                val mouthH = (baseMouthH + ec.mouthOpen * 0.118f).coerceIn(0.024f, 0.16f)
+                val mouthW = when (ec.expression) {
+                    FacialExpression.SHOCKED -> 0.11f
+                    FacialExpression.HAPPY -> 0.19f
+                    else -> 0.15f
+                } * styleWMult
+                drawMatrixBox(headM, 0f, 0.175f, 0.248f, mouthW, mouthH, 0.025f, 0.24f, 0.08f, 0.11f)
+                if (ec.mouthOpen > 0.22f || ec.expression == FacialExpression.HAPPY) {
+                    drawMatrixBox(headM, 0f, 0.175f + mouthH * 0.28f, 0.256f, mouthW * 0.78f, 0.024f, 0.015f, 0.98f, 0.98f, 1.0f)
+                }
+            }
+
+            // Hair Styles (drawn in both outline & shaded passes for crisp cartoon silhouette!)
+            when (c.hairStyle) {
+                HairStyle.SHORT -> {
+                    drawMatrixBox(headM, 0f, 0.58f, -0.02f, 0.56f, 0.13f, 0.54f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0f, 0.37f, -0.255f, 0.54f, 0.36f, 0.08f, hairR, hairG, hairB)
+                }
+                HairStyle.SPIKY -> {
+                    drawMatrixBox(headM, 0f, 0.58f, 0f, 0.56f, 0.14f, 0.54f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, -0.14f, 0.68f, 0.08f, 0.15f, 0.16f, 0.15f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.02f, 0.72f, 0.12f, 0.17f, 0.20f, 0.17f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.16f, 0.67f, 0.06f, 0.15f, 0.15f, 0.15f, hairR, hairG, hairB)
+                }
+                HairStyle.LONG -> {
+                    drawMatrixBox(headM, 0f, 0.58f, -0.03f, 0.57f, 0.14f, 0.55f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0f, 0.24f, -0.27f, 0.56f, 0.70f, 0.12f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, -0.28f, 0.28f, -0.05f, 0.085f, 0.54f, 0.44f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.28f, 0.28f, -0.05f, 0.085f, 0.54f, 0.44f, hairR, hairG, hairB)
+                }
+                HairStyle.BOB -> {
+                    drawMatrixBox(headM, 0f, 0.58f, -0.02f, 0.57f, 0.14f, 0.55f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, -0.28f, 0.34f, -0.04f, 0.085f, 0.38f, 0.46f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.28f, 0.34f, -0.04f, 0.085f, 0.38f, 0.46f, hairR, hairG, hairB)
+                }
+                HairStyle.CAP -> {
+                    drawMatrixBox(headM, 0f, 0.59f, 0f, 0.56f, 0.17f, 0.56f, accR, accG, accB)
+                    drawMatrixBox(headM, 0f, 0.52f, 0.32f, 0.52f, 0.065f, 0.25f, accR * 0.85f, accG * 0.85f, accB * 0.85f)
+                }
+                HairStyle.HELMET -> {
+                    drawMatrixBox(headM, 0f, 0.60f, 0f, 0.58f, 0.18f, 0.58f, 0.16f, 0.27f, 0.49f)
+                    drawMatrixBox(headM, 0f, 0.52f, 0.31f, 0.54f, 0.06f, 0.20f, 0.09f, 0.12f, 0.18f)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(headM, 0f, 0.61f, 0.30f, 0.12f, 0.10f, 0.04f, 0.95f, 0.78f, 0.32f, emissive = 0.35f)
+                    }
+                }
+                HairStyle.BALD -> Unit
+            }
+
+            // Head Accessories
+            when (c.accessory) {
+                AccessoryType.GLASSES -> if (!isOutlinePass) {
+                    drawMatrixBox(headM, -0.12f, 0.34f, 0.268f, 0.145f, 0.115f, 0.025f, 0.14f, 0.16f, 0.22f)
+                    drawMatrixBox(headM, 0.12f, 0.34f, 0.268f, 0.145f, 0.115f, 0.025f, 0.14f, 0.16f, 0.22f)
+                    drawMatrixBox(headM, 0f, 0.35f, 0.268f, 0.08f, 0.03f, 0.025f, 0.14f, 0.16f, 0.22f)
+                }
+                AccessoryType.SUNGLASSES -> if (!isOutlinePass) {
+                    drawMatrixBox(headM, -0.12f, 0.34f, 0.272f, 0.165f, 0.115f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
+                    drawMatrixBox(headM, 0.12f, 0.34f, 0.272f, 0.165f, 0.115f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
+                    drawMatrixBox(headM, 0f, 0.36f, 0.272f, 0.10f, 0.035f, 0.03f, accR, accG, accB)
+                }
+                AccessoryType.CROWN -> {
+                    drawMatrixBox(headM, 0f, 0.71f, 0f, 0.46f, 0.14f, 0.46f, 0.96f, 0.77f, 0.26f, emissive = 0.35f)
+                }
+                AccessoryType.HAT -> {
+                    drawMatrixBox(headM, 0f, 0.64f, 0f, 0.74f, 0.055f, 0.74f, accR * 0.7f, accG * 0.7f, accB * 0.7f)
+                    drawMatrixBox(headM, 0f, 0.74f, 0f, 0.48f, 0.20f, 0.48f, accR * 0.85f, accG * 0.85f, accB * 0.85f)
+                }
+                else -> Unit
+            }
         }
 
-        // Arms + Hands
-        val shoulderY = torsoH - 0.08f
-        val armH = 0.60f * limb
-        drawLimb(upper, -0.43f * tw, shoulderY, 0f, p.leftArmPitch, p.leftArmRoll, 0.20f, armH, 0.21f, shirtR * 0.92f, shirtG * 0.92f, shirtB * 0.92f, skinR, skinG, skinB, isLeg = false)
-        drawLimb(upper, 0.43f * tw, shoulderY, 0f, p.rightArmPitch, p.rightArmRoll, 0.20f, armH, 0.21f, shirtR * 0.92f, shirtG * 0.92f, shirtB * 0.92f, skinR, skinG, skinB, isLeg = false)
+        if (drawOutlines) {
+            renderBodyPass(isOutlinePass = true)
+            endOutlinePass()
+        }
+        renderBodyPass(isOutlinePass = false)
+    }
 
-        // Head hierarchy
-        val headM = upper.clone()
-        Matrix.translateM(headM, 0, 0f, torsoH + 0.04f, 0f)
-        Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
-        Matrix.rotateM(headM, 0, p.headPitch, 1f, 0f, 0f)
-        Matrix.rotateM(headM, 0, p.headRoll, 0f, 0f, 1f)
-        Matrix.scaleM(headM, 0, hs, hs, hs)
+    private fun beginOutlinePass() {
+        outlinePassActive = true
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glCullFace(GLES20.GL_FRONT)
+        GLES20.glUseProgram(outlineProgram)
+        bindCubeVertexAttribs(outAPos, outANormal)
+        GLES20.glUniform3f(outUColor, outlineR, outlineG, outlineB)
+        GLES20.glUniform1f(outUWidth, currentOutlineWidth)
+    }
 
-        // Neck & Head Cube
-        drawMatrixBox(headM, 0f, 0.03f, 0f, 0.22f, 0.10f, 0.22f, skinR * 0.9f, skinG * 0.9f, skinB * 0.9f)
-        drawMatrixBox(headM, 0f, 0.30f, 0f, 0.50f, 0.50f, 0.48f, skinR, skinG, skinB)
-
-        // Eyes (white sclera + pupil)
-        val eyeScaleY = if (ec.expression == FacialExpression.SHOCKED) 1.35f else 1.0f
-        for (ex in listOf(-0.115f, 0.115f)) {
-            drawMatrixBox(headM, ex, 0.33f, 0.244f, 0.10f, 0.085f * eyeScaleY, 0.02f, 0.96f, 0.97f, 0.99f)
-            drawMatrixBox(headM, ex, 0.33f, 0.254f, 0.055f, 0.055f * eyeScaleY, 0.02f, eyeR, eyeG, eyeB)
-        }
-
-        // Eyebrows driven by FacialExpression
-        val browTilt = when (ec.expression) {
-            FacialExpression.ANGRY -> 18f
-            FacialExpression.SAD -> -14f
-            FacialExpression.CONFUSED -> 12f
-            else -> 0f
-        }
-        val browYOffset = when (ec.expression) {
-            FacialExpression.SHOCKED -> 0.045f
-            FacialExpression.ANGRY -> -0.02f
-            else -> 0f
-        }
-        drawEyebrow(headM, -0.115f, 0.415f + browYOffset, -browTilt, hairR, hairG, hairB)
-        drawEyebrow(headM, 0.115f, 0.415f + browYOffset, if (ec.expression == FacialExpression.CONFUSED) -8f else browTilt, hairR, hairG, hairB)
-
-        // Animated Mouth (Lip-Sync amplitude + Expression shape)
-        val baseMouthH = when (ec.expression) {
-            FacialExpression.SHOCKED -> 0.095f
-            FacialExpression.HAPPY -> 0.055f
-            else -> 0.028f
-        }
-        val mouthH = (baseMouthH + ec.mouthOpen * 0.115f).coerceIn(0.024f, 0.155f)
-        val mouthW = when (ec.expression) {
-            FacialExpression.SHOCKED -> 0.11f
-            FacialExpression.HAPPY -> 0.19f
-            else -> 0.15f
-        }
-        drawMatrixBox(headM, 0f, 0.18f, 0.248f, mouthW, mouthH, 0.025f, 0.24f, 0.09f, 0.11f)
-        if (ec.mouthOpen > 0.25f || ec.expression == FacialExpression.HAPPY) {
-            drawMatrixBox(headM, 0f, 0.18f + mouthH * 0.28f, 0.256f, mouthW * 0.78f, 0.022f, 0.015f, 0.96f, 0.96f, 0.98f)
-        }
-
-        // Hair Styles
-        when (c.hairStyle) {
-            HairStyle.SHORT -> {
-                drawMatrixBox(headM, 0f, 0.56f, -0.02f, 0.54f, 0.12f, 0.52f, hairR, hairG, hairB)
-                drawMatrixBox(headM, 0f, 0.36f, -0.25f, 0.52f, 0.34f, 0.08f, hairR, hairG, hairB)
-            }
-            HairStyle.SPIKY -> {
-                drawMatrixBox(headM, 0f, 0.56f, 0f, 0.54f, 0.13f, 0.52f, hairR, hairG, hairB)
-                drawMatrixBox(headM, -0.14f, 0.66f, 0.08f, 0.14f, 0.15f, 0.14f, hairR, hairG, hairB)
-                drawMatrixBox(headM, 0.02f, 0.69f, 0.12f, 0.16f, 0.18f, 0.16f, hairR, hairG, hairB)
-                drawMatrixBox(headM, 0.16f, 0.65f, 0.06f, 0.14f, 0.14f, 0.14f, hairR, hairG, hairB)
-            }
-            HairStyle.LONG -> {
-                drawMatrixBox(headM, 0f, 0.56f, -0.03f, 0.55f, 0.13f, 0.54f, hairR, hairG, hairB)
-                drawMatrixBox(headM, 0f, 0.24f, -0.26f, 0.54f, 0.68f, 0.12f, hairR, hairG, hairB)
-                drawMatrixBox(headM, -0.27f, 0.28f, -0.05f, 0.08f, 0.52f, 0.42f, hairR, hairG, hairB)
-                drawMatrixBox(headM, 0.27f, 0.28f, -0.05f, 0.08f, 0.52f, 0.42f, hairR, hairG, hairB)
-            }
-            HairStyle.BOB -> {
-                drawMatrixBox(headM, 0f, 0.56f, -0.02f, 0.55f, 0.13f, 0.54f, hairR, hairG, hairB)
-                drawMatrixBox(headM, -0.27f, 0.34f, -0.04f, 0.08f, 0.36f, 0.44f, hairR, hairG, hairB)
-                drawMatrixBox(headM, 0.27f, 0.34f, -0.04f, 0.08f, 0.36f, 0.44f, hairR, hairG, hairB)
-            }
-            HairStyle.CAP -> {
-                drawMatrixBox(headM, 0f, 0.57f, 0f, 0.54f, 0.16f, 0.54f, accR, accG, accB)
-                drawMatrixBox(headM, 0f, 0.51f, 0.31f, 0.50f, 0.06f, 0.24f, accR * 0.85f, accG * 0.85f, accB * 0.85f)
-            }
-            HairStyle.HELMET -> {
-                drawMatrixBox(headM, 0f, 0.58f, 0f, 0.56f, 0.18f, 0.56f, 0.16f, 0.27f, 0.49f)
-                drawMatrixBox(headM, 0f, 0.51f, 0.30f, 0.52f, 0.06f, 0.20f, 0.09f, 0.12f, 0.18f)
-                drawMatrixBox(headM, 0f, 0.60f, 0.29f, 0.12f, 0.10f, 0.04f, 0.95f, 0.78f, 0.32f, emissive = 0.35f)
-            }
-            HairStyle.BALD -> Unit
-        }
-
-        // Head Accessories
-        when (c.accessory) {
-            AccessoryType.GLASSES -> {
-                drawMatrixBox(headM, -0.115f, 0.33f, 0.265f, 0.14f, 0.11f, 0.025f, 0.14f, 0.16f, 0.22f)
-                drawMatrixBox(headM, 0.115f, 0.33f, 0.265f, 0.14f, 0.11f, 0.025f, 0.14f, 0.16f, 0.22f)
-                drawMatrixBox(headM, 0f, 0.34f, 0.265f, 0.08f, 0.03f, 0.025f, 0.14f, 0.16f, 0.22f)
-            }
-            AccessoryType.SUNGLASSES -> {
-                drawMatrixBox(headM, -0.115f, 0.33f, 0.27f, 0.16f, 0.11f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
-                drawMatrixBox(headM, 0.115f, 0.33f, 0.27f, 0.16f, 0.11f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
-                drawMatrixBox(headM, 0f, 0.35f, 0.27f, 0.10f, 0.035f, 0.03f, accR, accG, accB)
-            }
-            AccessoryType.CROWN -> {
-                drawMatrixBox(headM, 0f, 0.69f, 0f, 0.44f, 0.14f, 0.44f, 0.96f, 0.77f, 0.26f, emissive = 0.35f)
-            }
-            AccessoryType.HAT -> {
-                drawMatrixBox(headM, 0f, 0.62f, 0f, 0.72f, 0.05f, 0.72f, accR * 0.7f, accG * 0.7f, accB * 0.7f)
-                drawMatrixBox(headM, 0f, 0.72f, 0f, 0.46f, 0.20f, 0.46f, accR * 0.85f, accG * 0.85f, accB * 0.85f)
-            }
-            else -> Unit
-        }
+    private fun endOutlinePass() {
+        outlinePassActive = false
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glUseProgram(boxProgram)
+        bindCubeVertexAttribs(aPos, aNormal)
     }
 
     private fun drawEyebrow(headM: FloatArray, x: Float, y: Float, tiltDeg: Float, r: Float, g: Float, b: Float) {
         val m = headM.clone()
-        Matrix.translateM(m, 0, x, y, 0.256f)
+        Matrix.translateM(m, 0, x, y, 0.258f)
         Matrix.rotateM(m, 0, tiltDeg, 0f, 0f, 1f)
-        drawMatrixBox(m, 0f, 0f, 0f, 0.125f, 0.028f, 0.02f, r, g, b)
+        drawMatrixBox(m, 0f, 0f, 0f, 0.13f, 0.030f, 0.02f, r, g, b)
     }
 
     private fun drawLimb(
@@ -433,7 +673,8 @@ class StudioGLRenderer(
         w: Float, h: Float, d: Float,
         mainR: Float, mainG: Float, mainB: Float,
         tipR: Float, tipG: Float, tipB: Float,
-        isLeg: Boolean
+        isLeg: Boolean,
+        outlineOnly: Boolean
     ) {
         val m = parent.clone()
         Matrix.translateM(m, 0, px, py, pz)
@@ -444,7 +685,10 @@ class StudioGLRenderer(
         val tipH = h * 0.22f
         drawMatrixBox(m, 0f, -mainH * 0.5f, 0f, w, mainH, d, mainR, mainG, mainB)
         if (isLeg) {
-            drawMatrixBox(m, 0f, -mainH - tipH * 0.5f, 0.04f, w * 1.04f, tipH, d * 1.25f, tipR, tipG, tipB)
+            drawMatrixBox(m, 0f, -mainH - tipH * 0.5f, 0.04f, w * 1.06f, tipH, d * 1.26f, tipR, tipG, tipB)
+            if (!outlineOnly) {
+                drawMatrixBox(m, 0f, -mainH - tipH + 0.025f, 0.045f, w * 1.09f, 0.045f, d * 1.30f, 0.92f, 0.93f, 0.96f)
+            }
         } else {
             drawMatrixBox(m, 0f, -mainH - tipH * 0.5f, 0f, w * 0.88f, tipH, d * 0.88f, tipR, tipG, tipB)
         }
@@ -458,20 +702,62 @@ class StudioGLRenderer(
         }
     }
 
-    private fun drawPropPart(px: Float, py: Float, pz: Float, rotY: Float, part: BoxPart) {
+    private fun drawEnvironmentBoxPart(
+        part: BoxPart,
+        is25D: Boolean,
+        camParallaxX: Float,
+        camParallaxY: Float,
+        groundOverride: Triple<Float, Float, Float>?,
+        backdropOverride: Triple<Float, Float, Float>?
+    ) {
+        val (r, g, b) = when {
+            part.role == PartRole.GROUND && groundOverride != null -> {
+                // Blend ground override while preserving slight luminance contrast between floor tiles/paths
+                val lum = (part.r * 0.3f + part.g * 0.59f + part.b * 0.11f).coerceIn(0.45f, 1.35f)
+                Triple((groundOverride.first * lum * 1.15f).coerceIn(0f, 1f), (groundOverride.second * lum * 1.15f).coerceIn(0f, 1f), (groundOverride.third * lum * 1.15f).coerceIn(0f, 1f))
+            }
+            part.role == PartRole.BACKDROP && backdropOverride != null -> {
+                Triple(
+                    (part.r * 0.52f + backdropOverride.first * 0.48f).coerceIn(0f, 1f),
+                    (part.g * 0.52f + backdropOverride.second * 0.48f).coerceIn(0f, 1f),
+                    (part.b * 0.52f + backdropOverride.third * 0.48f).coerceIn(0f, 1f)
+                )
+            }
+            else -> Triple(part.r, part.g, part.b)
+        }
+
+        Matrix.setIdentityM(modelMatrix, 0)
+        if (is25D && part.role != PartRole.GROUND) {
+            val pxShift = camParallaxX * (1f - part.layer.parallaxFactor)
+            val pyShift = camParallaxY * (1f - part.layer.parallaxFactor)
+            Matrix.translateM(modelMatrix, 0, part.cx + pxShift, part.cy + pyShift, part.cz)
+            if (part.rotY != 0f) Matrix.rotateM(modelMatrix, 0, part.rotY, 0f, 1f, 0f)
+            Matrix.scaleM(modelMatrix, 0, part.sx, part.sy, (part.sz * part.layer.flattenZ).coerceAtLeast(0.16f))
+        } else {
+            Matrix.translateM(modelMatrix, 0, part.cx, part.cy, part.cz)
+            if (part.rotY != 0f) Matrix.rotateM(modelMatrix, 0, part.rotY, 0f, 1f, 0f)
+            Matrix.scaleM(modelMatrix, 0, part.sx, part.sy, part.sz)
+        }
+        submitBoxDraw(modelMatrix, r, g, b, part.emissive, 1f)
+    }
+
+    private fun drawPropPart(
+        px: Float, py: Float, pz: Float, rotY: Float,
+        part: BoxPart,
+        is25D: Boolean,
+        drawOutline: Boolean
+    ) {
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, px, py, pz)
         if (rotY != 0f) Matrix.rotateM(modelMatrix, 0, rotY, 0f, 1f, 0f)
         Matrix.translateM(modelMatrix, 0, part.cx, part.cy, part.cz)
-        Matrix.scaleM(modelMatrix, 0, part.sx, part.sy, part.sz)
-        submitBoxDraw(modelMatrix, part.r, part.g, part.b, part.emissive, 1f)
-    }
-
-    private fun drawBoxPart(part: BoxPart) {
-        Matrix.setIdentityM(modelMatrix, 0)
-        Matrix.translateM(modelMatrix, 0, part.cx, part.cy, part.cz)
-        if (part.rotY != 0f) Matrix.rotateM(modelMatrix, 0, part.rotY, 0f, 1f, 0f)
-        Matrix.scaleM(modelMatrix, 0, part.sx, part.sy, part.sz)
+        val sz = if (is25D) (part.sz * 0.6f).coerceAtLeast(0.15f) else part.sz
+        Matrix.scaleM(modelMatrix, 0, part.sx, part.sy, sz)
+        if (drawOutline) {
+            beginOutlinePass()
+            submitBoxDraw(modelMatrix, part.r, part.g, part.b, part.emissive, 1f)
+            endOutlinePass()
+        }
         submitBoxDraw(modelMatrix, part.r, part.g, part.b, part.emissive, 1f)
     }
 
@@ -503,22 +789,27 @@ class StudioGLRenderer(
 
     private fun submitBoxDraw(m: FloatArray, r: Float, g: Float, b: Float, emissive: Float, alpha: Float) {
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, m, 0)
-        GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
-        GLES20.glUniformMatrix4fv(uModel, 1, false, m, 0)
-        GLES20.glUniform4f(uColor, r, g, b, alpha)
-        GLES20.glUniform1f(uEmissive, emissive)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36)
+        if (outlinePassActive) {
+            GLES20.glUniformMatrix4fv(outUMvp, 1, false, mvpMatrix, 0)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36)
+        } else {
+            GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
+            GLES20.glUniformMatrix4fv(uModel, 1, false, m, 0)
+            GLES20.glUniform4f(uColor, r, g, b, alpha)
+            GLES20.glUniform1f(uEmissive, emissive)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36)
+        }
     }
 
-    private fun bindCubeVertexAttribs() {
+    private fun bindCubeVertexAttribs(posHandle: Int, normHandle: Int) {
         val buf = cubeBuffer ?: return
         val stride = 6 * 4
         buf.position(0)
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, stride, buf)
+        GLES20.glEnableVertexAttribArray(posHandle)
+        GLES20.glVertexAttribPointer(posHandle, 3, GLES20.GL_FLOAT, false, stride, buf)
         buf.position(3)
-        GLES20.glEnableVertexAttribArray(aNormal)
-        GLES20.glVertexAttribPointer(aNormal, 3, GLES20.GL_FLOAT, false, stride, buf)
+        GLES20.glEnableVertexAttribArray(normHandle)
+        GLES20.glVertexAttribPointer(normHandle, 3, GLES20.GL_FLOAT, false, stride, buf)
     }
 
     private fun drawSkyGradient(top: Vec3, bottom: Vec3, fadeAlpha: Float) {
@@ -538,38 +829,47 @@ class StudioGLRenderer(
     private data class Atmosphere(val top: Vec3, val bottom: Vec3, val lightDir: Vec3, val lightColor: Vec3)
 
     private fun resolveAtmosphere(frame: EvaluatedSceneFrame): Atmosphere {
-        return when (frame.lighting.preset) {
+        val base = when (frame.lighting.preset) {
             LightingPreset.DAY -> Atmosphere(
-                top = Vec3(0.22f, 0.48f, 0.85f),
-                bottom = Vec3(0.68f, 0.82f, 0.96f),
+                top = Vec3(0.20f, 0.50f, 0.90f),
+                bottom = Vec3(0.72f, 0.87f, 0.99f),
                 lightDir = Vec3(0.55f, 0.85f, 0.45f),
-                lightColor = Vec3(1.0f, 0.97f, 0.90f)
+                lightColor = Vec3(1.0f, 0.98f, 0.92f)
             )
             LightingPreset.SUNSET -> Atmosphere(
-                top = Vec3(0.15f, 0.14f, 0.34f),
-                bottom = Vec3(0.86f, 0.45f, 0.34f),
-                lightDir = Vec3(-0.65f, 0.42f, 0.55f),
-                lightColor = Vec3(1.0f, 0.72f, 0.48f)
+                top = Vec3(0.16f, 0.15f, 0.38f),
+                bottom = Vec3(0.92f, 0.50f, 0.36f),
+                lightDir = Vec3(-0.65f, 0.45f, 0.55f),
+                lightColor = Vec3(1.0f, 0.76f, 0.52f)
             )
             LightingPreset.NIGHT -> Atmosphere(
-                top = Vec3(0.03f, 0.05f, 0.12f),
-                bottom = Vec3(0.10f, 0.15f, 0.28f),
+                top = Vec3(0.03f, 0.05f, 0.14f),
+                bottom = Vec3(0.11f, 0.16f, 0.31f),
                 lightDir = Vec3(0.35f, 0.75f, 0.4f),
-                lightColor = Vec3(0.62f, 0.76f, 1.0f)
+                lightColor = Vec3(0.66f, 0.80f, 1.0f)
             )
             LightingPreset.OVERCAST -> Atmosphere(
-                top = Vec3(0.27f, 0.32f, 0.40f),
-                bottom = Vec3(0.52f, 0.57f, 0.64f),
+                top = Vec3(0.28f, 0.34f, 0.44f),
+                bottom = Vec3(0.56f, 0.62f, 0.70f),
                 lightDir = Vec3(0.2f, 0.9f, 0.35f),
-                lightColor = Vec3(0.86f, 0.89f, 0.94f)
+                lightColor = Vec3(0.88f, 0.91f, 0.96f)
             )
             LightingPreset.INDOOR -> Atmosphere(
-                top = Vec3(0.10f, 0.12f, 0.17f),
-                bottom = Vec3(0.17f, 0.20f, 0.27f),
+                top = Vec3(0.11f, 0.14f, 0.21f),
+                bottom = Vec3(0.20f, 0.24f, 0.33f),
                 lightDir = Vec3(0.25f, 0.92f, 0.45f),
-                lightColor = Vec3(1.0f, 0.94f, 0.84f)
+                lightColor = Vec3(1.0f, 0.95f, 0.86f)
             )
         }
+        val customTop = frame.lighting.skyTopColorHex?.let {
+            val (r, g, b) = WorldGeometry.hexToRgb(it)
+            Vec3(r, g, b)
+        } ?: base.top
+        val customBot = frame.lighting.backgroundColorHex?.let {
+            val (r, g, b) = WorldGeometry.hexToRgb(it)
+            Vec3(r, g, b)
+        } ?: base.bottom
+        return base.copy(top = customTop, bottom = customBot)
     }
 
     private fun createFloatBuffer(data: FloatArray): FloatBuffer =
@@ -603,18 +903,27 @@ class StudioGLRenderer(
             uniform mat4 uModel;
             varying vec3 vWorldNormal;
             varying vec3 vWorldPos;
+            varying float vLocalY;
             void main() {
                 vec4 worldPos = uModel * vec4(aPosition, 1.0);
                 vWorldPos = worldPos.xyz;
                 vWorldNormal = normalize(mat3(uModel) * aNormal);
+                vLocalY = aPosition.y + 0.5;
                 gl_Position = uMVP * vec4(aPosition, 1.0);
             }
         """
 
+        /**
+         * Unified lightweight stylized shader supporting:
+         * - Style A (0.0): Low-Poly 3D soft-gradient + subtle rim pop
+         * - Style B (1.0): 2.5D Layered storybook flat-matte + gentle top gradient
+         * - Style C (2.0): Cel-Shaded Toon 3-band quantized shading + crisp cartoon highlight
+         */
         private const val BOX_FRAGMENT_SHADER = """
             precision mediump float;
             varying vec3 vWorldNormal;
             varying vec3 vWorldPos;
+            varying float vLocalY;
             uniform vec4 uColor;
             uniform float uEmissive;
             uniform vec3 uLightDir;
@@ -623,17 +932,82 @@ class StudioGLRenderer(
             uniform vec3 uFogColor;
             uniform float uFogDensity;
             uniform vec3 uCameraPos;
+            uniform float uStyleMode;
+            uniform float uToonIntensity;
+            uniform float uShadowIntensity;
+            uniform float uFlatShading;
+            uniform float uSpecularBoost;
             void main() {
                 vec3 n = normalize(vWorldNormal);
                 vec3 l = normalize(uLightDir);
-                float diff = max(dot(n, l), 0.0);
-                float hemi = 0.5 + 0.5 * n.y;
-                vec3 ambientLight = vec3(uAmbient * (0.72 + 0.28 * hemi));
-                vec3 lit = uColor.rgb * (ambientLight + uLightColor * diff) + uColor.rgb * uEmissive;
+                vec3 v = normalize(uCameraPos - vWorldPos);
+                float ndl = max(dot(n, l), 0.0);
+
+                // Quantized 3-band toon diffuse
+                float toonBand = (ndl > 0.62) ? 1.0 : ((ndl > 0.24) ? 0.56 : 0.14);
+                float diff = mix(ndl, toonBand, clamp(uToonIntensity, 0.0, 1.0));
+
+                // Flat shading mode emphasizes crisp geometric facets
+                if (uFlatShading > 0.5) {
+                    float facet = 0.72 + 0.22 * n.y + 0.12 * abs(n.x);
+                    diff = mix(diff, clamp(facet, 0.35, 1.0), 0.65);
+                }
+
+                // Soft vertical material gradient (gives stylized low-poly & 2.5D depth without textures)
+                float grad = mix(0.90, 1.07, clamp(vLocalY, 0.0, 1.0));
+
+                // Shadow separation controlled by Shadow Intensity
+                float shadowFloor = clamp(uAmbient * (1.12 - uShadowIntensity * 0.55), 0.18, 0.92);
+                vec3 shadowTint = mix(vec3(0.86, 0.90, 1.0), vec3(1.0), diff);
+                vec3 ambientLight = vec3(shadowFloor * (0.78 + 0.22 * (0.5 + 0.5 * n.y))) * shadowTint;
+
+                // Cartoon rim & crisp specular highlight
+                float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+                float rimBoost = (uStyleMode > 1.5) ? step(0.55, rim) * 0.20 : rim * 0.14;
+                vec3 h = normalize(l + v);
+                float spec = step(0.86, max(dot(n, h), 0.0)) * uSpecularBoost;
+
+                // 2.5D Layered mode softens harsh 3D dark sides for storybook illustration warmth
+                if (uStyleMode > 0.5 && uStyleMode < 1.5) {
+                    diff = mix(diff, 0.78, 0.38);
+                }
+
+                vec3 lit = uColor.rgb * grad * (ambientLight + uLightColor * diff)
+                         + uColor.rgb * uEmissive
+                         + uLightColor * (rimBoost + spec);
+
                 float dist = length(uCameraPos - vWorldPos);
-                float fog = clamp(1.0 - exp(-dist * uFogDensity), 0.0, 0.72);
+                float fog = clamp(1.0 - exp(-dist * uFogDensity), 0.0, 0.70);
                 vec3 finalRgb = mix(lit, uFogColor, fog);
                 gl_FragColor = vec4(finalRgb, uColor.a);
+            }
+        """
+
+        /**
+         * Distance-compensated inverted-hull outline shader.
+         * Extrudes clip-space position along projected normal scaled by gl_Position.w
+         * so outline thickness stays clean and consistent at any camera distance on mobile.
+         */
+        private const val OUTLINE_VERTEX_SHADER = """
+            attribute vec3 aPosition;
+            attribute vec3 aNormal;
+            uniform mat4 uMVP;
+            uniform float uOutlineWidth;
+            void main() {
+                vec4 clipPos = uMVP * vec4(aPosition, 1.0);
+                vec4 clipNorm = uMVP * vec4(aNormal, 0.0);
+                vec2 offset = normalize(clipNorm.xy + vec2(0.0001, 0.0001)) * uOutlineWidth * clipPos.w;
+                clipPos.xy += offset;
+                clipPos.z += 0.0004 * clipPos.w;
+                gl_Position = clipPos;
+            }
+        """
+
+        private const val OUTLINE_FRAGMENT_SHADER = """
+            precision mediump float;
+            uniform vec3 uOutlineColor;
+            void main() {
+                gl_FragColor = vec4(uOutlineColor, 1.0);
             }
         """
 
@@ -665,7 +1039,6 @@ class StudioGLRenderer(
             1f, 1f
         )
 
-        // 36 vertices (x, y, z, nx, ny, nz) for a unit cube centered at origin
         private val UNIT_CUBE_VERTICES = floatArrayOf(
             // Front (+Z)
             -0.5f, -0.5f,  0.5f,  0f,  0f,  1f,
