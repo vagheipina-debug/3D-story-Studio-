@@ -50,6 +50,20 @@ data class ExportProgress(
     val totalFrames: Int = 0
 )
 
+enum class ExportFailureKind {
+    INSUFFICIENT_STORAGE,
+    CODEC_UNSUPPORTED,
+    CANCELLED,
+    GENERAL
+}
+
+class ExportFailureException(
+    val kind: ExportFailureKind,
+    override val message: String,
+    val requiredMb: Long = 0L,
+    cause: Throwable? = null
+) : Exception(message, cause)
+
 data class ExportResultInfo(
     val outputFile: File,
     val width: Int,
@@ -62,7 +76,7 @@ data class ExportResultInfo(
 /**
  * Real offline MP4 Video + Mixed Audio Exporter.
  * Renders deterministic 3D frames via EGL14 offscreen OpenGL ES 2.0, burns multi-language
- * subtitles via Android Canvas, encodes H.264 video + AAC mixed audio via MediaCodec,
+ * subtitles via Android Canvas, encodes H.264/HEVC video + AAC mixed audio via MediaCodec,
  * and muxes into a standard .mp4 container via MediaMuxer.
  */
 class VideoExporter(
@@ -97,6 +111,12 @@ class VideoExporter(
         settings: ExportSettings,
         onProgress: (ExportProgress) -> Unit
     ): Result<ExportResultInfo> = withContext(Dispatchers.IO) {
+        val exportsDir = File(context.filesDir, "exports").apply { mkdirs() }
+        val safeName = settings.outputFileName
+            .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            .ifBlank { "story_reel" }
+        val outFile = File(exportsDir, "${safeName}_${settings.resolution.qualityTier.shortBadge}_${System.currentTimeMillis() % 10000}.mp4")
+
         runCatching {
             val width = settings.resolution.width
             val height = settings.resolution.height
@@ -104,11 +124,20 @@ class VideoExporter(
             val durationSec = project.totalDurationSec.coerceIn(1f, 180f)
             val totalFrames = (durationSec * fps).toInt().coerceAtLeast(1)
 
-            val exportsDir = File(context.filesDir, "exports").apply { mkdirs() }
-            val safeName = settings.outputFileName
-                .replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                .ifBlank { "story_reel" }
-            val outFile = File(exportsDir, "${safeName}_${settings.resolution.qualityTier.shortBadge}_${System.currentTimeMillis() % 10000}.mp4")
+            // Pre-flight free storage check (estimated size * 2 safety buffer, minimum 25 MB)
+            val estimatedBytes = (((settings.videoBitrateMbps * 1_000_000f + settings.audioBitrateKbps * 1000f) / 8f) * durationSec).toLong()
+            val requiredBytes = (estimatedBytes * 2L).coerceAtLeast(25L * 1024L * 1024L)
+            val availableBytes = runCatching {
+                android.os.StatFs(exportsDir.absolutePath).availableBytes
+            }.getOrDefault(Long.MAX_VALUE)
+            if (availableBytes < requiredBytes) {
+                val reqMb = (requiredBytes / (1024L * 1024L)).coerceAtLeast(25L)
+                throw ExportFailureException(
+                    kind = ExportFailureKind.INSUFFICIENT_STORAGE,
+                    message = "Free up at least ${reqMb} MB of storage before exporting ${width}×${height} video.",
+                    requiredMb = reqMb
+                )
+            }
 
             onProgress(ExportProgress(0.02f, "Mixing multi-track audio…", 0, totalFrames))
             val mixedPcm = audioEngine.mixTimelineToPcm(
@@ -319,6 +348,8 @@ class VideoExporter(
                 durationSec = durationSec,
                 fileSizeBytes = outFile.length()
             )
+        }.onFailure {
+            runCatching { if (outFile.exists()) outFile.delete() }
         }
     }
 
@@ -346,8 +377,10 @@ class VideoExporter(
                 try { encoder?.release() } catch (_: Exception) {}
             }
         }
-        throw IllegalStateException(
-            "This device's hardware encoder does not support ${width}×${height} @ ${fps}fps. Try 1080p or 720p. (${lastError?.message ?: "Codec rejected"})"
+        throw ExportFailureException(
+            kind = ExportFailureKind.CODEC_UNSUPPORTED,
+            message = "This device's hardware encoder does not support ${width}×${height} @ ${fps}fps. Switch to 1080p Full HD or 720p HD and retry.",
+            cause = lastError
         )
     }
 

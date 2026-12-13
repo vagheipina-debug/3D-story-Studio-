@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,10 +29,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MovieFilter
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -41,6 +51,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +101,8 @@ import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioTextMuted
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
+import com.example.ui.theme.StudioWarning
+import com.example.viewmodel.StudioDestination
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
 import java.io.File
@@ -289,6 +304,22 @@ fun VideoExportScreen(
 ) {
     val project = state.activeProject ?: return
     val settings = project.exportSettings
+    val context = LocalContext.current
+    var showLegacyStorageRationale by remember { mutableStateOf(false) }
+
+    val legacyStorageLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.saveLastExportToGallery()
+        } else {
+            viewModel.showToast("Storage permission denied — you can still use Share MP4.")
+        }
+    }
+
+    val missingAudioCount = remember(project.audioAssets) {
+        project.audioAssets.count { !File(it.localFilePath).exists() }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -297,6 +328,32 @@ fun VideoExportScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (missingAudioCount > 0) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StudioWarning.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, StudioWarning)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = StudioWarning)
+                        Text(
+                            text = stringResource(R.string.error_audio_missing_warning, missingAudioCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioTextPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { viewModel.navigateTo(StudioDestination.AUDIO) }) {
+                            Text("Fix Audio", color = StudioWarning, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
         item {
             StudioPanel {
                 StudioSectionTitle(
@@ -514,8 +571,43 @@ fun VideoExportScreen(
                 }
 
                 state.exportError?.let { err ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(err, style = MaterialTheme.typography.bodySmall, color = StudioError)
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StudioError.copy(alpha = 0.13f),
+                        border = BorderStroke(1.dp, StudioError),
+                        modifier = Modifier.fillMaxWidth().testTag("export_error_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(20.dp))
+                                Text(err.title, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(err.detail, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                if (err.canFallbackTo1080p) {
+                                    Button(
+                                        onClick = { viewModel.fallbackTo1080pAndRetryExport() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
+                                        modifier = Modifier.weight(1f).height(44.dp).testTag("export_fallback_1080p_button")
+                                    ) {
+                                        Text(stringResource(R.string.action_fallback_1080p_retry), color = StudioBgPrimary, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                if (err.canRetry) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.startVideoExport() },
+                                        border = BorderStroke(1.dp, StudioError),
+                                        modifier = Modifier.weight(1f).height(44.dp).testTag("export_retry_button")
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, tint = StudioTextPrimary, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.action_retry), color = StudioTextPrimary)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 state.lastExportResult?.let { result ->
@@ -540,9 +632,19 @@ fun VideoExportScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 Button(
-                                    onClick = { viewModel.saveLastExportToGallery() },
+                                    onClick = {
+                                        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                                            val granted = ContextCompat.checkSelfPermission(
+                                                context, Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (granted) viewModel.saveLastExportToGallery()
+                                            else showLegacyStorageRationale = true
+                                        } else {
+                                            viewModel.saveLastExportToGallery()
+                                        }
+                                    },
                                     colors = ButtonDefaults.buttonColors(containerColor = StudioSuccess),
-                                    modifier = Modifier.weight(1f).height(44.dp)
+                                    modifier = Modifier.weight(1f).height(46.dp).testTag("save_gallery_button")
                                 ) {
                                     Icon(Icons.Outlined.Download, contentDescription = null, tint = StudioBgPrimary, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -551,7 +653,7 @@ fun VideoExportScreen(
                                 OutlinedButton(
                                     onClick = { onShareVideoFile(result.outputFile) },
                                     border = BorderStroke(1.dp, StudioBorder),
-                                    modifier = Modifier.weight(1f).height(44.dp)
+                                    modifier = Modifier.weight(1f).height(46.dp).testTag("share_mp4_button")
                                 ) {
                                     Icon(Icons.Outlined.Share, contentDescription = null, tint = StudioTextPrimary, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -563,6 +665,34 @@ fun VideoExportScreen(
                 }
             }
         }
+    }
+
+    if (showLegacyStorageRationale) {
+        AlertDialog(
+            onDismissRequest = { showLegacyStorageRationale = false },
+            containerColor = StudioElevatedPanel,
+            title = { Text(stringResource(R.string.permission_storage_title), color = StudioTextPrimary) },
+            text = {
+                Text(
+                    text = stringResource(R.string.permission_storage_rationale),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = StudioTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLegacyStorageRationale = false
+                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }) {
+                    Text("Allow Storage", color = StudioAccentPrimary, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLegacyStorageRationale = false }) {
+                    Text(stringResource(R.string.action_cancel), color = StudioTextSecondary)
+                }
+            }
+        )
     }
 }
 
@@ -756,6 +886,29 @@ fun SettingsAndSubtitlesScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Share ${file.name}", color = StudioAccentSecondary)
                     }
+                }
+            }
+        }
+
+        // Offline Privacy & Architecture Notice
+        item {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = StudioPanelBg,
+                border = BorderStroke(1.dp, StudioBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Outlined.Lock, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = stringResource(R.string.offline_studio_badge),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioTextSecondary
+                    )
                 }
             }
         }

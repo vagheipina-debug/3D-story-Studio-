@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -97,14 +101,18 @@ fun AudioStudioScreen(
     var filterCategory by remember { mutableStateOf<AudioCategory?>(null) }
     var renameAsset by remember { mutableStateOf<AudioAsset?>(null) }
     var renameInput by remember { mutableStateOf("") }
+    var showMicRationaleDialog by remember { mutableStateOf(false) }
+    var micPermissionDenied by remember { mutableStateOf(false) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            micPermissionDenied = false
             viewModel.toggleVoiceRecording()
         } else {
-            viewModel.showToast("Microphone permission is needed to record voice lines.")
+            micPermissionDenied = true
+            showMicRationaleDialog = true
         }
     }
 
@@ -147,13 +155,17 @@ fun AudioStudioScreen(
                                 val granted = ContextCompat.checkSelfPermission(
                                     context, Manifest.permission.RECORD_AUDIO
                                 ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) viewModel.toggleVoiceRecording()
-                                else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                if (granted) {
+                                    viewModel.toggleVoiceRecording()
+                                } else {
+                                    micPermissionDenied = false
+                                    showMicRationaleDialog = true
+                                }
                             }
                         },
                         border = BorderStroke(1.dp, if (state.isRecordingAudio) StudioError else StudioBorder),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("record_voice_button")
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("record_voice_button")
                     ) {
                         Icon(
                             imageVector = if (state.isRecordingAudio) Icons.Filled.Stop else Icons.Filled.Mic,
@@ -236,18 +248,23 @@ fun AudioStudioScreen(
                             Icon(Icons.Filled.PlayArrow, contentDescription = "Preview audio", tint = catColor)
                         }
                         Column(modifier = Modifier.weight(1f)) {
+                            val fileMissing = !File(asset.localFilePath).exists()
                             Text(
                                 text = asset.fileName,
                                 style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                color = StudioTextPrimary,
+                                color = if (fileMissing) StudioError else StudioTextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${asset.category.displayName} · ${"%.2f".format(asset.effectiveDurationSec)}s" +
-                                    (assignedChar?.let { " · Assigned: ${it.name}" } ?: ""),
+                                text = if (fileMissing) {
+                                    "Missing file on disk — re-upload or delete"
+                                } else {
+                                    "${asset.category.displayName} · ${"%.2f".format(asset.effectiveDurationSec)}s" +
+                                        (assignedChar?.let { " · Assigned: ${it.name}" } ?: "")
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = StudioTextSecondary
+                                color = if (fileMissing) StudioError else StudioTextSecondary
                             )
                         }
                         StudioSelectChip(
@@ -458,6 +475,50 @@ fun AudioStudioScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renameAsset = null }) { Text("Cancel", color = StudioTextSecondary) }
+            }
+        )
+    }
+
+    // Microphone Permission Explanation & Settings Fallback Dialog
+    if (showMicRationaleDialog) {
+        AlertDialog(
+            onDismissRequest = { showMicRationaleDialog = false },
+            containerColor = StudioElevatedPanel,
+            title = { Text(stringResource(R.string.permission_mic_title), color = StudioTextPrimary) },
+            text = {
+                Text(
+                    text = stringResource(
+                        if (micPermissionDenied) R.string.permission_mic_denied else R.string.permission_mic_rationale
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = StudioTextSecondary
+                )
+            },
+            confirmButton = {
+                if (micPermissionDenied) {
+                    TextButton(onClick = {
+                        showMicRationaleDialog = false
+                        val settingsIntent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                        runCatching { context.startActivity(settingsIntent) }
+                    }) {
+                        Text(stringResource(R.string.action_open_settings), color = StudioAccentPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    TextButton(onClick = {
+                        showMicRationaleDialog = false
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }) {
+                        Text("Allow Microphone", color = StudioAccentPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMicRationaleDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = StudioTextSecondary)
+                }
             }
         )
     }

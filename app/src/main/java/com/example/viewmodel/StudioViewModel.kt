@@ -9,9 +9,13 @@ import com.example.data.ProjectRepository
 import com.example.data.SampleProjectFactory
 import com.example.engine3d.EvaluatedSceneFrame
 import com.example.engine3d.SceneEvaluator
+import com.example.export.ExportFailureException
+import com.example.export.ExportFailureKind
 import com.example.export.ExportProgress
 import com.example.export.ExportResultInfo
 import com.example.export.VideoExporter
+import com.example.model.ResolutionPreset
+import com.example.model.VideoQualityTier
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
 import com.example.model.CameraConfig
@@ -63,6 +67,25 @@ enum class SaveStatus {
     FAILED
 }
 
+enum class StudioRetryAction {
+    SAVE_PROJECT,
+    SAVE_GALLERY,
+    EXPORT_BACKUP
+}
+
+data class StudioBannerError(
+    val title: String,
+    val detail: String,
+    val retryAction: StudioRetryAction? = null
+)
+
+data class ExportFailureState(
+    val title: String,
+    val detail: String,
+    val canFallbackTo1080p: Boolean = false,
+    val canRetry: Boolean = true
+)
+
 data class StudioUiState(
     val projects: List<StoryProject> = emptyList(),
     val activeProject: StoryProject? = null,
@@ -84,12 +107,13 @@ data class StudioUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val toastMessage: String? = null,
+    val bannerError: StudioBannerError? = null,
     val isRecordingAudio: Boolean = false,
     val recordingMicLevel: Float = 0f,
     val isExporting: Boolean = false,
     val exportProgress: ExportProgress? = null,
     val lastExportResult: ExportResultInfo? = null,
-    val exportError: String? = null,
+    val exportError: ExportFailureState? = null,
     val lastBackupFile: File? = null
 )
 
@@ -217,20 +241,55 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun exportProjectBackup() {
         val project = _uiState.value.activeProject ?: return
         viewModelScope.launch {
-            val file = repository.exportProjectBackupJson(project)
-            _uiState.update { it.copy(lastBackupFile = file) }
-            showToast("Backup saved: ${file.name}")
+            runCatching { repository.exportProjectBackupJson(project) }
+                .onSuccess { file ->
+                    _uiState.update { it.copy(lastBackupFile = file, bannerError = null) }
+                    showToast("Backup saved: ${file.name}")
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            bannerError = StudioBannerError(
+                                title = "Backup Save Failed",
+                                detail = err.message ?: "Could not write backup JSON to local storage. Free up space and retry.",
+                                retryAction = StudioRetryAction.EXPORT_BACKUP
+                            )
+                        )
+                    }
+                }
         }
     }
 
     fun importProjectBackup(uri: Uri) {
         viewModelScope.launch {
             repository.importProjectFromUri(uri).onSuccess { imported ->
+                _uiState.update { it.copy(bannerError = null) }
                 openProject(imported)
                 showToast("Imported '${imported.name}'")
             }.onFailure { err ->
-                showToast("Import failed: ${err.message ?: "Invalid file"}")
+                _uiState.update {
+                    it.copy(
+                        bannerError = StudioBannerError(
+                            title = "Project Backup Import Failed",
+                            detail = err.message ?: "Selected file is not a valid 3D Story Studio JSON backup."
+                        )
+                    )
+                }
             }
+        }
+    }
+
+    fun dismissBannerError() {
+        _uiState.update { it.copy(bannerError = null) }
+    }
+
+    fun executeBannerRetry() {
+        val action = _uiState.value.bannerError?.retryAction ?: return
+        _uiState.update { it.copy(bannerError = null) }
+        when (action) {
+            StudioRetryAction.SAVE_PROJECT -> saveNow()
+            StudioRetryAction.SAVE_GALLERY -> saveLastExportToGallery()
+            StudioRetryAction.EXPORT_BACKUP -> exportProjectBackup()
         }
     }
 
@@ -262,7 +321,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             delay(450L)
             runCatching { repository.saveProject(project) }
                 .onSuccess { _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) } }
-                .onFailure { _uiState.update { it.copy(saveStatus = SaveStatus.FAILED) } }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            saveStatus = SaveStatus.FAILED,
+                            bannerError = StudioBannerError(
+                                title = "Autosave Failed",
+                                detail = err.message ?: "Could not save project to local storage. Check free space and retry.",
+                                retryAction = StudioRetryAction.SAVE_PROJECT
+                            )
+                        )
+                    }
+                }
         }
     }
 
@@ -273,12 +343,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
             runCatching { repository.saveProject(project) }
                 .onSuccess {
-                    _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
+                    _uiState.update { it.copy(saveStatus = SaveStatus.SAVED, bannerError = null) }
                     showToast("Project saved")
                 }
-                .onFailure {
-                    _uiState.update { it.copy(saveStatus = SaveStatus.FAILED) }
-                    showToast("Failed to save project")
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            saveStatus = SaveStatus.FAILED,
+                            bannerError = StudioBannerError(
+                                title = "Project Save Failed",
+                                detail = err.message ?: "Could not write changes to local storage. Free up device space and retry.",
+                                retryAction = StudioRetryAction.SAVE_PROJECT
+                            )
+                        )
+                    }
                 }
         }
     }
@@ -660,10 +738,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             audioEngine.importAudioFromUri(uri, category).onSuccess { asset ->
                 updateActiveProject { p -> p.copy(audioAssets = p.audioAssets + asset) }
-                _uiState.update { it.copy(selectedAudioId = asset.id) }
+                _uiState.update { it.copy(selectedAudioId = asset.id, bannerError = null) }
                 showToast("Imported '${asset.fileName}' (${"%.1f".format(asset.durationSec)}s)")
             }.onFailure { err ->
-                showToast("Audio import error: ${err.message ?: "Unsupported format"}")
+                _uiState.update {
+                    it.copy(
+                        bannerError = StudioBannerError(
+                            title = "Audio Import Failed",
+                            detail = err.message ?: "Could not decode this audio file. Please pick a standard MP3, WAV, or M4A recording."
+                        )
+                    )
+                }
             }
         }
     }
@@ -682,10 +767,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(isRecordingAudio = false, recordingMicLevel = 0f) }
                     res.onSuccess { asset ->
                         updateActiveProject { p -> p.copy(audioAssets = p.audioAssets + asset) }
-                        _uiState.update { it.copy(selectedAudioId = asset.id) }
+                        _uiState.update { it.copy(selectedAudioId = asset.id, bannerError = null) }
                         showToast("Recorded '${asset.fileName}' (${"%.1f".format(asset.durationSec)}s)")
                     }.onFailure { err ->
-                        showToast("Recording failed: ${err.message ?: "Mic unavailable"}")
+                        _uiState.update {
+                            it.copy(
+                                bannerError = StudioBannerError(
+                                    title = "Voice Recording Failed",
+                                    detail = err.message ?: "Microphone is unavailable or in use by another app."
+                                )
+                            )
+                        }
                     }
                 }
             )
@@ -745,7 +837,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 isExporting = true,
-                exportProgress = ExportProgress(0.01f, "Initializing H.264 & AAC encoders…"),
+                exportProgress = ExportProgress(0.01f, "Checking storage & initializing encoders…"),
                 lastExportResult = null,
                 exportError = null
             )
@@ -761,19 +853,66 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isExporting = false,
                         lastExportResult = info,
-                        exportProgress = ExportProgress(1f, "Export complete!", info.fps, info.fps)
+                        exportProgress = ExportProgress(1f, "Export complete!", info.fps, info.fps),
+                        exportError = null
                     )
                 }
                 showToast("MP4 exported (${info.width}×${info.height})")
             }.onFailure { err ->
+                val settings = project.exportSettings
+                val failureState = when {
+                    err is kotlinx.coroutines.CancellationException -> ExportFailureState(
+                        title = "Export Cancelled",
+                        detail = "Video export was cancelled before completion.",
+                        canFallbackTo1080p = false,
+                        canRetry = true
+                    )
+                    err is ExportFailureException && err.kind == ExportFailureKind.INSUFFICIENT_STORAGE -> ExportFailureState(
+                        title = "Not Enough Storage Space",
+                        detail = err.message,
+                        canFallbackTo1080p = settings.resolution.qualityTier.ordinal > VideoQualityTier.FHD_1080P.ordinal,
+                        canRetry = true
+                    )
+                    err is ExportFailureException && err.kind == ExportFailureKind.CODEC_UNSUPPORTED -> ExportFailureState(
+                        title = "Resolution Unsupported on This Device",
+                        detail = err.message,
+                        canFallbackTo1080p = settings.resolution.qualityTier != VideoQualityTier.FHD_1080P &&
+                            settings.resolution.qualityTier != VideoQualityTier.HD_720P || settings.fps > 30,
+                        canRetry = true
+                    )
+                    else -> ExportFailureState(
+                        title = "Video Export Interrupted",
+                        detail = err.message ?: "An unexpected encoder error occurred while rendering MP4. Try lowering resolution or FPS.",
+                        canFallbackTo1080p = settings.resolution.qualityTier.ordinal > VideoQualityTier.FHD_1080P.ordinal || settings.fps > 30,
+                        canRetry = true
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isExporting = false,
-                        exportError = err.message ?: "Export cancelled or unsupported on this encoder."
+                        exportError = failureState
                     )
                 }
             }
         }
+    }
+
+    fun fallbackTo1080pAndRetryExport() {
+        val project = _uiState.value.activeProject ?: return
+        val current = project.exportSettings
+        val safeRes = ResolutionPreset.forAspectAndTier(current.resolution.aspectLabel, VideoQualityTier.FHD_1080P)
+        updateExportSettings(
+            current.copy(
+                resolution = safeRes,
+                fps = 30,
+                videoBitrateMbps = VideoQualityTier.FHD_1080P.recommendedBitrateMbps
+            )
+        )
+        startVideoExport()
+    }
+
+    fun clearExportError() {
+        _uiState.update { it.copy(exportError = null) }
     }
 
     fun cancelVideoExport() {
@@ -783,7 +922,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 isExporting = false,
                 exportProgress = null,
-                exportError = "Export cancelled by user."
+                exportError = ExportFailureState(
+                    title = "Export Cancelled",
+                    detail = "Video export was cancelled by user.",
+                    canFallbackTo1080p = false,
+                    canRetry = true
+                )
             )
         }
     }
@@ -792,8 +936,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val file = _uiState.value.lastExportResult?.outputFile ?: return
         viewModelScope.launch {
             videoExporter.saveVideoToGallery(file)
-                .onSuccess { msg -> showToast(msg) }
-                .onFailure { err -> showToast("Gallery save failed: ${err.message}") }
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(bannerError = null) }
+                    showToast(msg)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            bannerError = StudioBannerError(
+                                title = "Could Not Save to Gallery",
+                                detail = err.message ?: "Unable to write video to Movies/3DStoryStudio. You can retry or use Share MP4.",
+                                retryAction = StudioRetryAction.SAVE_GALLERY
+                            )
+                        )
+                    }
+                }
         }
     }
 

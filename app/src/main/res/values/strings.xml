@@ -15,6 +15,10 @@
     <string name="action_rename">Rename</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_confirm">Confirm</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_open_settings">Open Settings</string>
+    <string name="action_fallback_1080p_retry">Use 1080p &amp; Retry</string>
     <string name="nav_dashboard">Dashboard</string>
     <string name="nav_studio">3D Studio</string>
     <string name="nav_characters">Characters</string>
@@ -26,9 +30,32 @@
     <string name="nav_settings">Settings</string>
     <string name="status_saving">Saving…</string>
     <string name="status_saved">Saved</string>
-    <string name="status_save_failed">Save failed</string>
+    <string name="status_save_failed">Save failed — tap to retry</string>
     <string name="lipsync_disclaimer">Amplitude-based mouth approximation — responds to voice volume, not phoneme recognition.</string>
-    <string name="export_capability_note">Export uses on-device hardware H.264/AAC encoding; supported resolutions and frame rates depend on device capabilities.</string>
+    <string name="export_capability_note">Export uses on-device hardware H.264/HEVC + AAC encoding; supported resolutions and frame rates depend on device capabilities.</string>
     <string name="empty_projects_title">Your 3D Production Desk is Ready</string>
     <string name="empty_projects_subtitle">Start from a quick-start story template or create a blank 3D project to direct scenes, animate characters, and export vertical Reels.</string>
+
+    <!-- Permissions & Offline Reliability -->
+    <string name="permission_mic_title">Microphone Access Needed</string>
+    <string name="permission_mic_rationale">3D Story Studio uses your microphone strictly on-device to record character voice lines and drive mouth lip-sync. No audio is uploaded anywhere.</string>
+    <string name="permission_mic_denied">Microphone permission was denied. Enable Microphone access in App Settings to record voice lines.</string>
+    <string name="permission_storage_title">Storage Access for Gallery Save</string>
+    <string name="permission_storage_rationale">On Android 9 and earlier, storage permission is needed to save exported MP4 videos to your device Movies gallery. You can still share MP4 files without it.</string>
+
+    <!-- Specific Save, Export & Audio Errors -->
+    <string name="error_save_title">Project Save Failed</string>
+    <string name="error_save_detail">Could not write changes to local storage. Free up device space and try saving again.</string>
+    <string name="error_storage_full_title">Not Enough Storage Space</string>
+    <string name="error_storage_full_detail">Free up at least %1$d MB of device storage before exporting this video.</string>
+    <string name="error_codec_unsupported_title">Resolution Not Supported by Device Encoder</string>
+    <string name="error_codec_unsupported_detail">Your device hardware encoder rejected %1$d×%2$d at %3$d FPS. Switch to 1080p Full HD and retry.</string>
+    <string name="error_export_failed_title">Video Export Interrupted</string>
+    <string name="error_export_cancelled">Export was cancelled before completion.</string>
+    <string name="error_audio_import_title">Audio Import Failed</string>
+    <string name="error_audio_import_detail">Could not decode this audio file. Please choose a standard MP3, WAV, or M4A recording.</string>
+    <string name="error_audio_missing_warning">%1$d audio clip(s) are missing from disk and will play silently until re-uploaded in Audio Studio.</string>
+    <string name="error_gallery_save_title">Could Not Save to Gallery</string>
+    <string name="error_backup_import_title">Project Backup Import Failed</string>
+    <string name="offline_studio_badge">100% On-Device Offline Studio · Zero Cloud Uploads</string>
 </resources>

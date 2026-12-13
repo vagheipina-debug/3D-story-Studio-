@@ -1,19 +1,15 @@
-package com.example
+package com.example.ui
 
 import android.content.Intent
-import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,7 +33,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Landscape
@@ -60,6 +58,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,16 +66,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.R
 import com.example.model.AudioCategory
 import com.example.ui.screens.AudioStudioScreen
 import com.example.ui.screens.CharacterCreatorScreen
@@ -87,7 +87,6 @@ import com.example.ui.screens.SettingsAndSubtitlesScreen
 import com.example.ui.screens.StudioWorkspaceScreen
 import com.example.ui.screens.TimelineEditorScreen
 import com.example.ui.screens.VideoExportScreen
-import com.example.ui.theme.StoryStudioTheme
 import com.example.ui.theme.StudioAccentPrimary
 import com.example.ui.theme.StudioBgPrimary
 import com.example.ui.theme.StudioBgSecondary
@@ -99,25 +98,11 @@ import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 import com.example.ui.theme.StudioWarning
 import com.example.viewmodel.SaveStatus
+import com.example.viewmodel.StudioBannerError
 import com.example.viewmodel.StudioDestination
 import com.example.viewmodel.StudioUiState
 import com.example.viewmodel.StudioViewModel
 import java.io.File
-
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-        )
-        setContent {
-            StoryStudioTheme {
-                StoryStudioApp()
-            }
-        }
-    }
-}
 
 private data class StudioNavTab(
     val dest: StudioDestination,
@@ -153,13 +138,17 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
     }
 
     fun shareFile(file: File, mimeType: String) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
+        }.onFailure {
+            viewModel.showToast("Could not open share sheet for ${file.name}")
         }
-        context.startActivity(Intent.createChooser(intent, "Share ${file.name}"))
     }
 
     // Back handling for secondary studio screens
@@ -315,9 +304,28 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
             }
         }
 
+        // Actionable Error Banner (Save, Gallery, Audio Import, Backup)
+        AnimatedVisibility(
+            visible = state.bannerError != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 60.dp, start = 14.dp, end = 14.dp)
+        ) {
+            state.bannerError?.let { err ->
+                StudioErrorAlertBanner(
+                    error = err,
+                    onRetry = { viewModel.executeBannerRetry() },
+                    onDismiss = { viewModel.dismissBannerError() }
+                )
+            }
+        }
+
         // Studio Toast Notification Banner
         AnimatedVisibility(
-            visible = state.toastMessage != null,
+            visible = state.toastMessage != null && state.bannerError == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -343,6 +351,61 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
 }
 
 @Composable
+private fun StudioErrorAlertBanner(
+    error: StudioBannerError,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StudioElevatedPanel,
+        border = BorderStroke(1.2.dp, StudioError),
+        shadowElevation = 10.dp,
+        modifier = Modifier.fillMaxWidth().testTag("studio_error_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = StudioError,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = error.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = StudioTextPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = error.detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioTextSecondary
+                )
+            }
+            if (error.retryAction != null) {
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("error_banner_retry")
+                ) {
+                    Text(stringResource(R.string.action_retry), color = StudioAccentPrimary, fontWeight = FontWeight.Bold)
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(40.dp).testTag("error_banner_dismiss")
+            ) {
+                Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.action_dismiss), tint = StudioTextSecondary, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun StudioTopToolbar(
     state: StudioUiState,
     viewModel: StudioViewModel
@@ -354,9 +417,9 @@ private fun StudioTopToolbar(
         SaveStatus.FAILED -> StudioError
     }
     val statusText = when (state.saveStatus) {
-        SaveStatus.SAVED -> "Saved"
-        SaveStatus.SAVING -> "Saving…"
-        SaveStatus.FAILED -> "Save failed"
+        SaveStatus.SAVED -> stringResource(R.string.status_saved)
+        SaveStatus.SAVING -> stringResource(R.string.status_saving)
+        SaveStatus.FAILED -> stringResource(R.string.status_save_failed)
     }
 
     Surface(
@@ -367,18 +430,23 @@ private fun StudioTopToolbar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             IconButton(
                 onClick = { viewModel.navigateTo(StudioDestination.DASHBOARD) },
-                modifier = Modifier.size(40.dp).testTag("toolbar_back_dashboard")
+                modifier = Modifier.testTag("toolbar_back_dashboard")
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to dashboard", tint = StudioTextPrimary)
             }
 
-            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 4.dp)
+                    .clickable(enabled = state.saveStatus == SaveStatus.FAILED) { viewModel.saveNow() }
+            ) {
                 Text(
                     text = project.name,
                     style = MaterialTheme.typography.titleSmall,
@@ -389,14 +457,16 @@ private fun StudioTopToolbar(
                 Text(
                     text = statusText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = statusColor
+                    color = statusColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             IconButton(
                 onClick = { viewModel.undo() },
                 enabled = state.canUndo,
-                modifier = Modifier.size(36.dp).testTag("toolbar_undo")
+                modifier = Modifier.size(40.dp).testTag("toolbar_undo")
             ) {
                 Icon(
                     Icons.AutoMirrored.Outlined.Undo,
@@ -408,7 +478,7 @@ private fun StudioTopToolbar(
             IconButton(
                 onClick = { viewModel.redo() },
                 enabled = state.canRedo,
-                modifier = Modifier.size(36.dp).testTag("toolbar_redo")
+                modifier = Modifier.size(40.dp).testTag("toolbar_redo")
             ) {
                 Icon(
                     Icons.AutoMirrored.Outlined.Redo,
@@ -419,13 +489,13 @@ private fun StudioTopToolbar(
             }
             IconButton(
                 onClick = { viewModel.saveNow() },
-                modifier = Modifier.size(36.dp).testTag("toolbar_save")
+                modifier = Modifier.size(40.dp).testTag("toolbar_save")
             ) {
-                Icon(Icons.Outlined.Save, contentDescription = "Save project", tint = StudioTextSecondary, modifier = Modifier.size(19.dp))
+                Icon(Icons.Outlined.Save, contentDescription = "Save project", tint = if (state.saveStatus == SaveStatus.FAILED) StudioError else StudioTextSecondary, modifier = Modifier.size(19.dp))
             }
             IconButton(
                 onClick = { viewModel.navigateTo(StudioDestination.SETTINGS) },
-                modifier = Modifier.size(36.dp).testTag("toolbar_settings")
+                modifier = Modifier.size(40.dp).testTag("toolbar_settings")
             ) {
                 Icon(
                     Icons.Outlined.Settings,
@@ -440,12 +510,13 @@ private fun StudioTopToolbar(
                 colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                modifier = Modifier.height(34.dp).testTag("toolbar_export_button")
+                modifier = Modifier.height(36.dp).testTag("toolbar_export_button")
             ) {
                 Icon(Icons.Outlined.MovieFilter, contentDescription = null, tint = StudioBgPrimary, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("Export", color = StudioBgPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
+            Spacer(Modifier.width(4.dp))
         }
     }
 }
