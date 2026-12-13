@@ -337,6 +337,21 @@ enum class AccessoryType(val displayName: String) {
     HAT("Fedora Hat")
 }
 
+enum class CharacterVoiceSource(val displayName: String) {
+    UPLOADED("Uploaded Audio"),
+    TTS_OFFLINE("On-Device TTS")
+}
+
+data class CharacterVoiceProfile(
+    val source: CharacterVoiceSource = CharacterVoiceSource.TTS_OFFLINE,
+    val voiceAssetId: String? = null,
+    val ttsVoiceName: String? = null,
+    val ttsLanguageTag: String = "en-US",
+    val ttsPitch: Float = 1.0f,
+    val ttsSpeechRate: Float = 1.0f,
+    val lastDialogueText: String = ""
+)
+
 data class CharacterProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -365,6 +380,7 @@ data class CharacterProfile(
     val defaultAnimation: AnimationState = AnimationState.IDLE,
     val animationSpeed: Float = 1f,
     val expression: FacialExpression = FacialExpression.NEUTRAL,
+    val voiceProfile: CharacterVoiceProfile = CharacterVoiceProfile(),
     val visible: Boolean = true
 )
 
@@ -512,6 +528,8 @@ data class AudioAsset(
     val muted: Boolean = false,
     val solo: Boolean = false,
     val assignedCharacterId: String? = null,
+    val isTtsGenerated: Boolean = false,
+    val generatedDialogueText: String? = null,
     val waveformPeaks: List<Float> = emptyList(),
     val amplitudeEnvelope: List<Float> = emptyList() // 20 Hz RMS samples for lip-sync
 ) {

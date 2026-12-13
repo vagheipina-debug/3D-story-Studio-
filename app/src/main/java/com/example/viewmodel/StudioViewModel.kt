@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioStudioEngine
+import com.example.audio.OfflineTtsVoiceInfo
 import com.example.data.ProjectRepository
 import com.example.data.SampleProjectFactory
 import com.example.engine3d.EvaluatedSceneFrame
@@ -26,6 +27,8 @@ import com.example.model.CameraMovement
 import com.example.model.CameraPreset
 import com.example.model.CharacterPresetType
 import com.example.model.CharacterProfile
+import com.example.model.CharacterVoiceProfile
+import com.example.model.CharacterVoiceSource
 import com.example.model.EnvironmentPreset
 import com.example.model.ExportSettings
 import com.example.model.FacialExpression
@@ -121,6 +124,9 @@ data class StudioUiState(
     val bannerError: StudioBannerError? = null,
     val isRecordingAudio: Boolean = false,
     val recordingMicLevel: Float = 0f,
+    val availableTtsVoices: List<OfflineTtsVoiceInfo> = emptyList(),
+    val isGeneratingTts: Boolean = false,
+    val lastGeneratedVoiceAssetId: String? = null,
     val isExporting: Boolean = false,
     val exportProgress: ExportProgress? = null,
     val lastExportResult: ExportResultInfo? = null,
@@ -921,12 +927,59 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectAudio(id: String?) = _uiState.update { it.copy(selectedAudioId = id) }
 
-    fun importAudioFile(uri: Uri, category: AudioCategory) {
+    fun refreshOfflineTtsVoices(force: Boolean = false) {
+        if (!force && _uiState.value.availableTtsVoices.isNotEmpty()) return
         viewModelScope.launch {
-            audioEngine.importAudioFromUri(uri, category).onSuccess { asset ->
-                updateActiveProject { p -> p.copy(audioAssets = p.audioAssets + asset) }
+            val voices = audioEngine.listOfflineTtsVoices()
+            _uiState.update { it.copy(availableTtsVoices = voices) }
+        }
+    }
+
+    fun importAudioFile(
+        uri: Uri,
+        category: AudioCategory,
+        assignToCharacterId: String? = null
+    ) {
+        viewModelScope.launch {
+            audioEngine.importAudioFromUri(uri, category).onSuccess { rawAsset ->
+                val asset = if (assignToCharacterId != null) {
+                    rawAsset.copy(
+                        category = AudioCategory.VOICE,
+                        assignedCharacterId = assignToCharacterId
+                    )
+                } else {
+                    rawAsset
+                }
+                var assignedCharName: String? = null
+                updateActiveProject { p ->
+                    val updatedChars = if (assignToCharacterId != null) {
+                        p.characters.map { ch ->
+                            if (ch.id == assignToCharacterId) {
+                                assignedCharName = ch.name
+                                ch.copy(
+                                    voiceProfile = ch.voiceProfile.copy(
+                                        source = CharacterVoiceSource.UPLOADED,
+                                        voiceAssetId = asset.id
+                                    )
+                                )
+                            } else {
+                                ch
+                            }
+                        }
+                    } else {
+                        p.characters
+                    }
+                    p.copy(
+                        audioAssets = p.audioAssets + asset,
+                        characters = updatedChars
+                    )
+                }
                 _uiState.update { it.copy(selectedAudioId = asset.id, bannerError = null) }
-                showToast("Imported '${asset.fileName}' (${"%.1f".format(asset.durationSec)}s)")
+                if (assignedCharName != null) {
+                    showToast("Assigned '${asset.fileName}' to $assignedCharName (${"%.1f".format(asset.durationSec)}s)")
+                } else {
+                    showToast("Imported '${asset.fileName}' (${"%.1f".format(asset.durationSec)}s)")
+                }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -938,6 +991,188 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    fun updateCharacterVoiceProfile(
+        characterId: String,
+        profile: CharacterVoiceProfile,
+        recordUndo: Boolean = false
+    ) {
+        updateActiveProject(recordUndo = recordUndo) { p ->
+            p.copy(
+                characters = p.characters.map { ch ->
+                    if (ch.id == characterId) ch.copy(voiceProfile = profile) else ch
+                }
+            )
+        }
+    }
+
+    fun assignVoiceAssetToCharacter(assetId: String, characterId: String?) {
+        val project = _uiState.value.activeProject ?: return
+        val asset = project.audioAssets.firstOrNull { it.id == assetId } ?: return
+        val targetChar = characterId?.let { cid -> project.characters.firstOrNull { it.id == cid } }
+        updateActiveProject { p ->
+            val updatedAssets = p.audioAssets.map { a ->
+                if (a.id == assetId) a.copy(assignedCharacterId = characterId) else a
+            }
+            val updatedChars = p.characters.map { ch ->
+                when {
+                    characterId != null && ch.id == characterId -> ch.copy(
+                        voiceProfile = ch.voiceProfile.copy(
+                            source = if (asset.isTtsGenerated) CharacterVoiceSource.TTS_OFFLINE else CharacterVoiceSource.UPLOADED,
+                            voiceAssetId = assetId
+                        )
+                    )
+                    ch.voiceProfile.voiceAssetId == assetId && ch.id != characterId -> ch.copy(
+                        voiceProfile = ch.voiceProfile.copy(voiceAssetId = null)
+                    )
+                    else -> ch
+                }
+            }
+            p.copy(audioAssets = updatedAssets, characters = updatedChars)
+        }
+        if (targetChar != null) {
+            showToast("Assigned '${asset.fileName}' to ${targetChar.name}")
+        } else {
+            showToast("Unassigned '${asset.fileName}'")
+        }
+    }
+
+    fun generateCharacterTtsSpeech(
+        characterId: String,
+        dialogueText: String,
+        voiceProfile: CharacterVoiceProfile,
+        autoPreview: Boolean = true,
+        addToTimeline: Boolean = false
+    ) {
+        val project = _uiState.value.activeProject ?: return
+        val character = project.characters.firstOrNull { it.id == characterId } ?: return
+        val trimmed = dialogueText.trim()
+        if (trimmed.isEmpty()) {
+            showToast("Type dialogue text to generate offline speech")
+            return
+        }
+        if (_uiState.value.isGeneratingTts) return
+
+        pausePlayback()
+        _uiState.update { it.copy(isGeneratingTts = true, bannerError = null) }
+
+        viewModelScope.launch {
+            val result = audioEngine.synthesizeTtsToAsset(
+                dialogueText = trimmed,
+                characterName = character.name,
+                characterId = character.id,
+                voiceProfile = voiceProfile
+            )
+            result.onSuccess { asset ->
+                updateActiveProject { p ->
+                    p.copy(
+                        audioAssets = p.audioAssets + asset,
+                        characters = p.characters.map { ch ->
+                            if (ch.id == characterId) {
+                                ch.copy(
+                                    voiceProfile = voiceProfile.copy(
+                                        source = CharacterVoiceSource.TTS_OFFLINE,
+                                        voiceAssetId = asset.id,
+                                        lastDialogueText = trimmed
+                                    )
+                                )
+                            } else {
+                                ch
+                            }
+                        }
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        isGeneratingTts = false,
+                        selectedAudioId = asset.id,
+                        lastGeneratedVoiceAssetId = asset.id,
+                        bannerError = null
+                    )
+                }
+                if (addToTimeline) {
+                    addVoiceAssetToTimelineAtPlayhead(
+                        asset = asset,
+                        characterId = character.id,
+                        subtitleText = trimmed
+                    )
+                } else {
+                    showToast("Generated ${character.name} voice (${"%.1f".format(asset.durationSec)}s)")
+                }
+                if (autoPreview) {
+                    audioEngine.previewAudioAsset(viewModelScope, asset)
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isGeneratingTts = false,
+                        bannerError = StudioBannerError(
+                            title = "Offline TTS Failed",
+                            detail = err.message ?: "Android built-in Text-to-Speech could not generate audio. Make sure an offline voice data pack is installed in Android Settings."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun addVoiceAssetToTimelineAtPlayhead(
+        asset: AudioAsset,
+        characterId: String?,
+        subtitleText: String? = null
+    ) {
+        val state = _uiState.value
+        val project = state.activeProject ?: return
+        val resolvedChar = characterId?.let { cid -> project.characters.firstOrNull { it.id == cid } }
+            ?: asset.assignedCharacterId?.let { cid -> project.characters.firstOrNull { it.id == cid } }
+        val startSec = state.playbackTimeSec.coerceAtLeast(0f)
+        val clipDuration = asset.effectiveDurationSec.coerceAtLeast(0.4f)
+        val caption = (subtitleText ?: asset.generatedDialogueText)?.trim().orEmpty()
+
+        val dialogueEvent = TimelineEvent(
+            trackType = TrackType.DIALOGUE,
+            label = if (resolvedChar != null) "${resolvedChar.name}: ${asset.displayName}" else asset.displayName,
+            startTimeSec = startSec,
+            durationSec = clipDuration,
+            characterName = resolvedChar?.name,
+            audioFileName = asset.fileName,
+            volume = asset.volume
+        )
+
+        val extraEvents = mutableListOf(dialogueEvent)
+
+        if (resolvedChar != null) {
+            extraEvents += TimelineEvent(
+                trackType = TrackType.CHARACTER,
+                label = "${resolvedChar.name} · Talk",
+                startTimeSec = startSec,
+                durationSec = clipDuration,
+                characterName = resolvedChar.name,
+                animation = AnimationState.TALK,
+                expression = resolvedChar.expression
+            )
+        }
+
+        if (caption.isNotBlank()) {
+            extraEvents += TimelineEvent(
+                trackType = TrackType.SUBTITLE,
+                label = if (resolvedChar != null) "${resolvedChar.name}: $caption" else caption,
+                startTimeSec = startSec,
+                durationSec = clipDuration,
+                characterName = resolvedChar?.name,
+                subtitleText = caption
+            )
+        }
+
+        updateActiveProject { p ->
+            p.copy(
+                timelineEvents = (p.timelineEvents + extraEvents).sortedBy { it.startTimeSec }
+            )
+        }
+        _uiState.update { it.copy(selectedEventId = dialogueEvent.id) }
+        val ownerLabel = resolvedChar?.name ?: "Voice"
+        showToast("Added $ownerLabel voice clip to timeline at ${"%.1f".format(startSec)}s")
     }
 
     fun toggleVoiceRecording() {
@@ -987,7 +1222,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteAudioAsset(assetId: String) {
         updateActiveProject { p ->
-            p.copy(audioAssets = p.audioAssets.filterNot { it.id == assetId })
+            p.copy(
+                audioAssets = p.audioAssets.filterNot { it.id == assetId },
+                characters = p.characters.map { ch ->
+                    if (ch.voiceProfile.voiceAssetId == assetId) {
+                        ch.copy(voiceProfile = ch.voiceProfile.copy(voiceAssetId = null))
+                    } else {
+                        ch
+                    }
+                }
+            )
         }
         _uiState.update { it.copy(selectedAudioId = null) }
         showToast("Removed audio clip")
@@ -1154,5 +1398,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         audioEngine.stopPlayback()
         audioEngine.stopVoiceRecording()
+        audioEngine.releaseTts()
     }
 }

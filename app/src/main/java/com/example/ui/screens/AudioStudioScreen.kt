@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -67,6 +68,7 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
+import com.example.ui.components.AudioStudioOfflineTtsSection
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSectionTitle
 import com.example.ui.components.StudioSelectChip
@@ -94,6 +96,7 @@ fun AudioStudioScreen(
     state: StudioUiState,
     viewModel: StudioViewModel,
     onUploadAudio: (AudioCategory) -> Unit,
+    onUploadCharacterVoice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = state.activeProject ?: return
@@ -141,7 +144,7 @@ fun AudioStudioScreen(
                         onClick = { onUploadAudio(filterCategory ?: AudioCategory.VOICE) },
                         colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).height(46.dp).testTag("upload_audio_button")
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("upload_audio_button")
                     ) {
                         Icon(Icons.Outlined.UploadFile, contentDescription = null, tint = StudioBgPrimary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -193,6 +196,15 @@ fun AudioStudioScreen(
                     }
                 }
             }
+        }
+
+        // Offline Android Text-to-Speech Character Voice Generator
+        item {
+            AudioStudioOfflineTtsSection(
+                state = state,
+                viewModel = viewModel,
+                onUploadForCharacter = onUploadCharacterVoice
+            )
         }
 
         // Category Filter Row
@@ -249,13 +261,33 @@ fun AudioStudioScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             val fileMissing = !File(asset.localFilePath).exists()
-                            Text(
-                                text = asset.fileName,
-                                style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                color = if (fileMissing) StudioError else StudioTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = asset.fileName,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = if (fileMissing) StudioError else StudioTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (asset.isTtsGenerated) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = StudioAccentSecondary.copy(alpha = 0.2f),
+                                        border = BorderStroke(1.dp, StudioAccentSecondary.copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = "TTS",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                            color = StudioAccentSecondary,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = if (fileMissing) {
                                     "Missing file on disk — re-upload or delete"
@@ -330,14 +362,45 @@ fun AudioStudioScreen(
                             StudioSelectChip(
                                 label = "None",
                                 selected = selectedAsset.assignedCharacterId == null,
-                                onClick = { viewModel.updateAudioAsset(selectedAsset.copy(assignedCharacterId = null)) }
+                                onClick = { viewModel.assignVoiceAssetToCharacter(selectedAsset.id, null) }
                             )
                         }
                         items(project.characters) { ch ->
                             StudioSelectChip(
                                 label = ch.name,
                                 selected = selectedAsset.assignedCharacterId == ch.id,
-                                onClick = { viewModel.updateAudioAsset(selectedAsset.copy(assignedCharacterId = ch.id)) }
+                                onClick = { viewModel.assignVoiceAssetToCharacter(selectedAsset.id, ch.id) }
+                            )
+                        }
+                    }
+                    if (selectedAsset.category == AudioCategory.VOICE) {
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                viewModel.addVoiceAssetToTimelineAtPlayhead(
+                                    asset = selectedAsset,
+                                    characterId = selectedAsset.assignedCharacterId,
+                                    subtitleText = selectedAsset.generatedDialogueText
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("audio_add_voice_timeline_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                contentDescription = null,
+                                tint = StudioBgPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Add Voice Clip to Timeline at Playhead",
+                                color = StudioBgPrimary,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }

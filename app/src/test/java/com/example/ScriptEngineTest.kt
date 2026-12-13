@@ -11,13 +11,18 @@ import com.example.model.AudioAsset
 import com.example.model.AudioCategory
 import com.example.model.CameraMovement
 import com.example.model.CameraPreset
+import com.example.model.CharacterVoiceProfile
+import com.example.model.CharacterVoiceSource
 import com.example.model.DiagnosticSeverity
 import com.example.model.EnvironmentPreset
 import com.example.model.SceneColorPalette
+import com.example.model.StoryProject
 import com.example.model.StyleRenderConfig
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.script.ScriptEngine
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -154,5 +159,82 @@ class ScriptEngineTest {
         assertEquals(AnimationStyle.CEL_TOON_3D, frameA.styleConfig.animationStyle)
         assertNotEquals(frameA.characters.first().pose.bobY, frameB.characters.first().pose.bobY)
         assertEquals(heldA.characters.first().pose.bobY, heldB.characters.first().pose.bobY, 0.0001f)
+    }
+
+    @Test
+    fun characterVoicesSupportUploadedAndOfflineTtsProfiles() {
+        val base = SampleProjectFactory.createTownSquareShowdown(demoAudio)
+        val sheru = base.characters[0]
+        val raju = base.characters[1]
+
+        val uploadedVoice = AudioAsset(
+            fileName = "sheru_custom.mp3",
+            displayName = "sheru_custom",
+            category = AudioCategory.VOICE,
+            localFilePath = "/tmp/sheru_custom.mp3",
+            durationSec = 2.1f,
+            assignedCharacterId = sheru.id,
+            isTtsGenerated = false,
+            amplitudeEnvelope = List(42) { idx -> if (idx % 2 == 0) 0.65f else 0.1f }
+        )
+        val ttsVoice = AudioAsset(
+            fileName = "tts_raju_demo.wav",
+            displayName = "RAJU TTS",
+            category = AudioCategory.VOICE,
+            localFilePath = "/tmp/tts_raju_demo.wav",
+            durationSec = 1.8f,
+            assignedCharacterId = raju.id,
+            isTtsGenerated = true,
+            generatedDialogueText = "Watch out Sheru!",
+            amplitudeEnvelope = List(36) { idx -> if (idx % 3 == 0) 0.72f else 0.05f }
+        )
+
+        val updatedProject = base.copy(
+            audioAssets = base.audioAssets + listOf(uploadedVoice, ttsVoice),
+            characters = listOf(
+                sheru.copy(
+                    voiceProfile = CharacterVoiceProfile(
+                        source = CharacterVoiceSource.UPLOADED,
+                        voiceAssetId = uploadedVoice.id
+                    )
+                ),
+                raju.copy(
+                    voiceProfile = CharacterVoiceProfile(
+                        source = CharacterVoiceSource.TTS_OFFLINE,
+                        voiceAssetId = ttsVoice.id,
+                        ttsLanguageTag = "en-US",
+                        ttsPitch = 1.25f,
+                        ttsSpeechRate = 1.1f,
+                        lastDialogueText = "Watch out Sheru!"
+                    )
+                )
+            )
+        )
+
+        // Verify Moshi JSON serialization round-trip preserves distinct character voices & TTS metadata
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val adapter = moshi.adapter(StoryProject::class.java)
+        val encoded = adapter.toJson(updatedProject)
+        val decoded = requireNotNull(adapter.fromJson(encoded))
+
+        assertEquals(CharacterVoiceSource.UPLOADED, decoded.characters[0].voiceProfile.source)
+        assertEquals(uploadedVoice.id, decoded.characters[0].voiceProfile.voiceAssetId)
+        assertEquals(CharacterVoiceSource.TTS_OFFLINE, decoded.characters[1].voiceProfile.source)
+        assertEquals(ttsVoice.id, decoded.characters[1].voiceProfile.voiceAssetId)
+        assertEquals(1.25f, decoded.characters[1].voiceProfile.ttsPitch, 0.001f)
+        assertEquals("Watch out Sheru!", decoded.characters[1].voiceProfile.lastDialogueText)
+        assertTrue(decoded.audioAssets.first { it.id == ttsVoice.id }.isTtsGenerated)
+        assertFalse(decoded.audioAssets.first { it.id == uploadedVoice.id }.isTtsGenerated)
+
+        // Verify script & timeline compile cleanly against both uploaded & offline TTS voice files
+        val voiceScript = """
+            [SCENE: Town Square, Sunset]
+            [SHERU, talk | audio: sheru_custom.mp3]: "Ready for action!"
+            [RAJU, talk | audio: tts_raju_demo.wav]: "Watch out Sheru!"
+        """.trimIndent()
+        val compiled = ScriptEngine.compile(voiceScript, decoded.characters, decoded.audioAssets)
+        assertFalse("Voice script should compile with zero errors: ${compiled.diagnostics}", compiled.hasErrors)
+        assertTrue(compiled.events.any { it.trackType == TrackType.DIALOGUE && it.audioFileName == "sheru_custom.mp3" })
+        assertTrue(compiled.events.any { it.trackType == TrackType.DIALOGUE && it.audioFileName == "tts_raju_demo.wav" })
     }
 }

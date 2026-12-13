@@ -124,11 +124,16 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var pendingAudioCategory by remember { mutableStateOf(AudioCategory.VOICE) }
+    var pendingVoiceCharacterId by remember { mutableStateOf<String?>(null) }
 
     val audioPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) viewModel.importAudioFile(uri, pendingAudioCategory)
+        val targetCharId = pendingVoiceCharacterId
+        pendingVoiceCharacterId = null
+        if (uri != null) {
+            viewModel.importAudioFile(uri, pendingAudioCategory, assignToCharacterId = targetCharId)
+        }
     }
 
     val backupImportLauncher = rememberLauncherForActivityResult(
@@ -236,6 +241,12 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
                                 viewModel = viewModel,
                                 onUploadAudio = { cat ->
                                     pendingAudioCategory = cat
+                                    pendingVoiceCharacterId = null
+                                    audioPickerLauncher.launch(arrayOf("audio/*"))
+                                },
+                                onUploadCharacterVoice = { charId ->
+                                    pendingAudioCategory = AudioCategory.VOICE
+                                    pendingVoiceCharacterId = charId
                                     audioPickerLauncher.launch(arrayOf("audio/*"))
                                 },
                                 onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -293,6 +304,12 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
                             viewModel = viewModel,
                             onUploadAudio = { cat ->
                                 pendingAudioCategory = cat
+                                pendingVoiceCharacterId = null
+                                audioPickerLauncher.launch(arrayOf("audio/*"))
+                            },
+                            onUploadCharacterVoice = { charId ->
+                                pendingAudioCategory = AudioCategory.VOICE
+                                pendingVoiceCharacterId = charId
                                 audioPickerLauncher.launch(arrayOf("audio/*"))
                             },
                             onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
@@ -527,6 +544,7 @@ private fun ActiveStudioContent(
     evaluatedFrame: com.example.engine3d.EvaluatedSceneFrame?,
     viewModel: StudioViewModel,
     onUploadAudio: (AudioCategory) -> Unit,
+    onUploadCharacterVoice: (String) -> Unit,
     onImportBackup: () -> Unit,
     onShareFile: (File, String) -> Unit,
     modifier: Modifier = Modifier
@@ -535,10 +553,10 @@ private fun ActiveStudioContent(
         when (state.destination) {
             StudioDestination.STUDIO -> StudioWorkspaceScreen(state, evaluatedFrame, viewModel)
             StudioDestination.SCENES -> SceneLibraryScreen(state, viewModel)
-            StudioDestination.CHARACTERS -> CharacterCreatorScreen(state, viewModel)
+            StudioDestination.CHARACTERS -> CharacterCreatorScreen(state, viewModel, onUploadCharacterVoice)
             StudioDestination.SCRIPT -> ScriptEditorScreen(state, evaluatedFrame, viewModel)
             StudioDestination.TIMELINE -> TimelineEditorScreen(state, evaluatedFrame, viewModel)
-            StudioDestination.AUDIO -> AudioStudioScreen(state, viewModel, onUploadAudio)
+            StudioDestination.AUDIO -> AudioStudioScreen(state, viewModel, onUploadAudio, onUploadCharacterVoice)
             StudioDestination.EXPORT -> VideoExportScreen(
                 state = state,
                 viewModel = viewModel,

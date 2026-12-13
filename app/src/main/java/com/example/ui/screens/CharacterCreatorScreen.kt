@@ -56,6 +56,7 @@ import com.example.model.HeadProportionPreset
 import com.example.model.MouthStyle
 import com.example.model.OutfitColorPreset
 import com.example.ui.components.CharacterTurntable3D
+import com.example.ui.components.CharacterVoiceInspectorContent
 import com.example.ui.components.StudioColorSwatches
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSelectChip
@@ -76,7 +77,8 @@ private enum class CharCategory(val label: String) {
     STYLE("Face & Gear"),
     COLORS("Outfits & Colors"),
     BODY("Proportions"),
-    ANIMATE("Pose & Face")
+    ANIMATE("Pose & Face"),
+    VOICE("Voice")
 }
 
 private val SKIN_SWATCHES = listOf("#F5D3B3", "#E8B892", "#D89E72", "#B87A52", "#8C5435", "#5C3522")
@@ -87,6 +89,7 @@ private val OUTFIT_SWATCHES = listOf("#B83B5E", "#3C6EF2", "#35C98A", "#9B78FF",
 fun CharacterCreatorScreen(
     state: StudioUiState,
     viewModel: StudioViewModel,
+    onUploadCharacterVoice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val project = state.activeProject ?: return
@@ -126,7 +129,7 @@ fun CharacterCreatorScreen(
                 }
                 StudioPanel(modifier = Modifier.weight(0.55f).fillMaxHeight()) {
                     if (selectedChar != null) {
-                        CharacterInspectorPanel(selectedChar, activeCategory, { activeCategory = it }, viewModel)
+                        CharacterInspectorPanel(selectedChar, state, activeCategory, { activeCategory = it }, viewModel, onUploadCharacterVoice)
                     }
                 }
             }
@@ -153,7 +156,7 @@ fun CharacterCreatorScreen(
                 )
                 StudioPanel(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     if (selectedChar != null) {
-                        CharacterInspectorPanel(selectedChar, activeCategory, { activeCategory = it }, viewModel)
+                        CharacterInspectorPanel(selectedChar, state, activeCategory, { activeCategory = it }, viewModel, onUploadCharacterVoice)
                     } else {
                         Text("Tap + Add to create your first 3D character.", color = StudioTextSecondary)
                     }
@@ -274,9 +277,11 @@ private fun TurntableViewControls(
 @Composable
 private fun CharacterInspectorPanel(
     char: CharacterProfile,
+    state: StudioUiState,
     category: CharCategory,
     onSelectCategory: (CharCategory) -> Unit,
-    viewModel: StudioViewModel
+    viewModel: StudioViewModel,
+    onUploadCharacterVoice: (String) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Name & Alias input
@@ -536,6 +541,17 @@ private fun CharacterInspectorPanel(
                             valueRange = 0.4f..2.0f,
                             onValueChange = { viewModel.updateCharacter(char.copy(animationSpeed = it), recordUndo = false) },
                             valueDisplay = "${"%.1f".format(char.animationSpeed)}x"
+                        )
+                    }
+                }
+
+                CharCategory.VOICE -> {
+                    item {
+                        CharacterVoiceInspectorContent(
+                            char = char,
+                            state = state,
+                            viewModel = viewModel,
+                            onUploadCharacterVoice = onUploadCharacterVoice
                         )
                     }
                 }

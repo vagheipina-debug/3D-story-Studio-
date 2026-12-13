@@ -11,25 +11,34 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
+import com.example.model.CharacterVoiceProfile
 import com.example.model.LipSyncSettings
 import com.example.model.StoryProject
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
@@ -38,6 +47,12 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+data class OfflineTtsVoiceInfo(
+    val name: String,
+    val displayName: String,
+    val localeTag: String
+)
 
 data class DecodedPcmAudio(
     val sampleRate: Int,
@@ -73,6 +88,11 @@ class AudioStudioEngine(private val context: Context) {
 
     @Volatile
     private var isRecordingFlag = false
+
+    private val ttsMutex = Mutex()
+    @Volatile
+    private var ttsEngine: TextToSpeech? = null
+    private val pendingUtterances = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
 
     fun getAudioDirectory(): File = audioDir
 
@@ -206,7 +226,10 @@ class AudioStudioEngine(private val context: Context) {
         file: File,
         fileName: String,
         displayName: String,
-        category: AudioCategory
+        category: AudioCategory,
+        assignedCharacterId: String? = null,
+        isTtsGenerated: Boolean = false,
+        generatedDialogueText: String? = null
     ): AudioAsset = withContext(Dispatchers.IO) {
         val decoded = decodeFileToPcm(file)
         pcmCache[file.absolutePath] = decoded
@@ -219,9 +242,186 @@ class AudioStudioEngine(private val context: Context) {
             localFilePath = file.absolutePath,
             durationSec = decoded.durationSec.coerceAtLeast(0.25f),
             volume = if (category == AudioCategory.MUSIC) 0.45f else 1.0f,
+            assignedCharacterId = assignedCharacterId,
+            isTtsGenerated = isTtsGenerated,
+            generatedDialogueText = generatedDialogueText,
             waveformPeaks = peaks,
             amplitudeEnvelope = envelope
         )
+    }
+
+    // --- Built-in Offline Android Text-to-Speech (No Online API Required) ---
+
+    private suspend fun ensureTtsReady(): TextToSpeech? {
+        ttsEngine?.let { return it }
+        val initDeferred = CompletableDeferred<Boolean>()
+        val created = withContext(Dispatchers.Main) {
+            runCatching {
+                TextToSpeech(context.applicationContext) { status ->
+                    initDeferred.complete(status == TextToSpeech.SUCCESS)
+                }
+            }.getOrNull()
+        } ?: return null
+
+        val ok = withTimeoutOrNull(6_000L) { initDeferred.await() } == true
+        if (!ok) {
+            runCatching { created.shutdown() }
+            return null
+        }
+        created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId != null) pendingUtterances.remove(utteranceId)?.complete(true)
+            }
+            @Deprecated("Deprecated in Android API")
+            override fun onError(utteranceId: String?) {
+                if (utteranceId != null) pendingUtterances.remove(utteranceId)?.complete(false)
+            }
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                if (utteranceId != null) pendingUtterances.remove(utteranceId)?.complete(false)
+            }
+        })
+        ttsEngine = created
+        return created
+    }
+
+    /**
+     * Lists installed offline voices on the device (excludes voices requiring network connection).
+     */
+    suspend fun listOfflineTtsVoices(): List<OfflineTtsVoiceInfo> = ttsMutex.withLock {
+        val tts = ensureTtsReady() ?: return@withLock defaultFallbackLocales()
+        val rawVoices = runCatching { tts.voices }.getOrNull().orEmpty()
+        val offline = rawVoices
+            .filter { !it.isNetworkConnectionRequired && it.locale != null }
+            .sortedWith(compareBy<android.speech.tts.Voice> { it.locale.language }.thenBy { it.name })
+
+        if (offline.isEmpty()) {
+            return@withLock defaultFallbackLocales()
+        }
+
+        // Group cleanly so users see friendly distinct offline voices without 100 cryptic internal IDs
+        val localeCounters = mutableMapOf<String, Int>()
+        val curated = mutableListOf<OfflineTtsVoiceInfo>()
+        val priorityLangs = setOf("en", "hi", "gu", "es", "fr", "de", "ja")
+        val ordered = offline.sortedBy { if (it.locale.language in priorityLangs) 0 else 1 }
+
+        for (v in ordered) {
+            val tag = v.locale.toLanguageTag()
+            val idx = (localeCounters[tag] ?: 0) + 1
+            if (idx > 3) continue // Keep up to 3 distinct offline voices per locale for fast selection
+            localeCounters[tag] = idx
+            val langLabel = v.locale.displayLanguage.replaceFirstChar { it.uppercase() }
+            val country = v.locale.country.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+            curated.add(
+                OfflineTtsVoiceInfo(
+                    name = v.name,
+                    displayName = "$langLabel$country · #$idx",
+                    localeTag = tag
+                )
+            )
+            if (curated.size >= 18) break
+        }
+        curated.ifEmpty { defaultFallbackLocales() }
+    }
+
+    private fun defaultFallbackLocales(): List<OfflineTtsVoiceInfo> = listOf(
+        OfflineTtsVoiceInfo("", "English (US)", "en-US"),
+        OfflineTtsVoiceInfo("", "English (UK)", "en-GB"),
+        OfflineTtsVoiceInfo("", "Hindi (India)", "hi-IN"),
+        OfflineTtsVoiceInfo("", "Gujarati (India)", "gu-IN")
+    )
+
+    /**
+     * Synthesizes dialogue text into a local WAV file using Android's built-in offline TextToSpeech,
+     * then analyzes it through the standard AudioStudioEngine pipeline so waveform peaks, lip-sync
+     * amplitude envelopes, timeline mixing, and MP4 export work identically to uploaded audio.
+     */
+    suspend fun synthesizeTtsToAsset(
+        dialogueText: String,
+        characterName: String,
+        characterId: String?,
+        voiceProfile: CharacterVoiceProfile
+    ): Result<AudioAsset> = withContext(Dispatchers.IO) {
+        val cleanText = dialogueText.trim()
+        if (cleanText.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter dialogue text before generating speech."))
+        }
+        ttsMutex.withLock {
+            runCatching {
+                val tts = ensureTtsReady()
+                    ?: error("Built-in Android Text-to-Speech engine is unavailable on this device. Install an offline TTS voice in Android Settings or upload an MP3/WAV file.")
+
+                val targetLocale = Locale.forLanguageTag(voiceProfile.ttsLanguageTag.ifBlank { "en-US" })
+                val chosenVoice = if (!voiceProfile.ttsVoiceName.isNullOrBlank()) {
+                    runCatching {
+                        tts.voices?.firstOrNull {
+                            it.name == voiceProfile.ttsVoiceName && !it.isNetworkConnectionRequired
+                        }
+                    }.getOrNull()
+                } else null
+
+                if (chosenVoice != null) {
+                    tts.voice = chosenVoice
+                } else {
+                    val langRes = tts.setLanguage(targetLocale)
+                    if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts.setLanguage(Locale.US)
+                    }
+                }
+
+                tts.setPitch(voiceProfile.ttsPitch.coerceIn(0.5f, 1.8f))
+                tts.setSpeechRate(voiceProfile.ttsSpeechRate.coerceIn(0.5f, 1.8f))
+
+                val safeChar = characterName
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9]+"), "_")
+                    .trim('_')
+                    .ifBlank { "voice" }
+                val shortStamp = (System.currentTimeMillis() % 100000L).toString()
+                val fileName = "${safeChar}_tts_${shortStamp}.wav"
+                val outFile = File(audioDir, fileName)
+                val utteranceId = "tts_${UUID.randomUUID()}"
+                val doneDeferred = CompletableDeferred<Boolean>()
+                pendingUtterances[utteranceId] = doneDeferred
+
+                val params = Bundle().apply {
+                    putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+                }
+                val queueStatus = tts.synthesizeToFile(cleanText, params, outFile, utteranceId)
+                if (queueStatus != TextToSpeech.SUCCESS) {
+                    pendingUtterances.remove(utteranceId)
+                    error("Offline TTS could not queue speech synthesis. Try English (US) or upload an MP3/WAV file.")
+                }
+
+                val finished = withTimeoutOrNull(18_000L) { doneDeferred.await() }
+                pendingUtterances.remove(utteranceId)
+                if (finished != true || !outFile.exists() || outFile.length() <= 44L) {
+                    runCatching { if (outFile.exists()) outFile.delete() }
+                    error("Offline TTS synthesis failed or produced empty audio. Ensure an offline TTS voice is installed on your device.")
+                }
+
+                val snippet = cleanText.take(28).let { if (cleanText.length > 28) "$it…" else it }
+                analyzeLocalAudioFile(
+                    file = outFile,
+                    fileName = fileName,
+                    displayName = "$characterName: $snippet",
+                    category = AudioCategory.VOICE,
+                    assignedCharacterId = characterId,
+                    isTtsGenerated = true,
+                    generatedDialogueText = cleanText
+                )
+            }
+        }
+    }
+
+    fun releaseTts() {
+        pendingUtterances.values.forEach { it.complete(false) }
+        pendingUtterances.clear()
+        runCatching {
+            ttsEngine?.stop()
+            ttsEngine?.shutdown()
+        }
+        ttsEngine = null
     }
 
     fun getMouthOpenAmount(

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.Animation
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.ColorLens
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Landscape
-import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Videocam
@@ -90,9 +90,6 @@ private val SKY_COLOR_SWATCHES = listOf("#2196F3", "#24345C", "#3A1C4A", "#07091
 private val BG_HORIZON_SWATCHES = listOf("#8AD8FF", "#D67B5A", "#FF865E", "#1E1442", "#FDE2E4", "#5EA3D0", "#9D65C9")
 private val GROUND_COLOR_SWATCHES = listOf("#4CC45C", "#5A6270", "#7A5248", "#171D33", "#95D5B2", "#3F5E78", "#2D7D6E")
 
-/**
- * Style A / B / C selector, Outline & Toon Settings, Scene Color Palettes, and Mobile Performance Modes.
- */
 fun LazyListScope.styleInspectorItems(
     project: StoryProject,
     viewModel: StudioViewModel
@@ -288,9 +285,6 @@ fun LazyListScope.styleInspectorItems(
     }
 }
 
-/**
- * Full 18-pose Animation Library, Easing/Intensity/Hold controls, and Multi-Pose Sequence Builder.
- */
 @Composable
 fun AnimationPoseInspectorContent(
     project: StoryProject,
@@ -312,7 +306,6 @@ fun AnimationPoseInspectorContent(
     val customQueue = remember { mutableStateListOf<PoseSequenceStep>() }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Actor selector
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(project.characters, key = { it.id }) { ch ->
                 StudioSelectChip(
@@ -323,7 +316,6 @@ fun AnimationPoseInspectorContent(
             }
         }
 
-        // Pose Library
         CollapsibleStudioSection(
             title = "Pose Library (${AnimationState.entries.size} Poses)",
             subtitle = "Active: ${selectedChar.defaultAnimation.displayName}",
@@ -353,7 +345,6 @@ fun AnimationPoseInspectorContent(
             }
         }
 
-        // Keyframe Timing, Easing & Snappy Cartoon Motion
         CollapsibleStudioSection(
             title = "Keyframe Timing & Easing",
             subtitle = "${poseEasing.displayName} · ${"%.1f".format(poseDuration)}s",
@@ -418,11 +409,10 @@ fun AnimationPoseInspectorContent(
             }
         }
 
-        // Reusable Multi-Pose Sequence Builder
         CollapsibleStudioSection(
             title = "Pose Sequence Builder",
             subtitle = "Chain multiple poses onto the timeline",
-            icon = Icons.Outlined.PlaylistAdd,
+            icon = Icons.AutoMirrored.Outlined.PlaylistAdd,
             initiallyExpanded = false,
             containerColor = StudioBgSecondary
         ) {
@@ -511,9 +501,6 @@ fun AnimationPoseInspectorContent(
     }
 }
 
-/**
- * Cinematic Camera Presets, Motion Controls (Speed, Zoom, Rotation, FOV, Focus Target, Duration), and 1-tap Keyframing.
- */
 fun LazyListScope.cameraInspectorItems(
     project: StoryProject,
     state: StudioUiState,
@@ -648,9 +635,6 @@ fun LazyListScope.cameraInspectorItems(
     }
 }
 
-/**
- * Environment switcher, Time of Day / Lighting, and Sky / Background / Ground color customization.
- */
 fun LazyListScope.sceneInspectorItems(
     project: StoryProject,
     viewModel: StudioViewModel
