@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioStudioEngine
 import com.example.audio.OfflineTtsVoiceInfo
+import com.example.data.CharacterCatalog
+import com.example.data.CharacterCatalogEntry
 import com.example.data.ProjectRepository
 import com.example.data.SampleProjectFactory
 import com.example.engine3d.EvaluatedSceneFrame
@@ -27,6 +29,7 @@ import com.example.model.CameraMovement
 import com.example.model.CameraPreset
 import com.example.model.CharacterPresetType
 import com.example.model.CharacterProfile
+import com.example.model.CharacterSpecies
 import com.example.model.CharacterVoiceProfile
 import com.example.model.CharacterVoiceSource
 import com.example.model.EnvironmentPreset
@@ -198,7 +201,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         pausePlayback()
         undoStack.clear()
         redoStack.clear()
-        val compiled = ScriptEngine.compile(project.scriptText, project.characters, project.audioAssets)
+        val compiled = ScriptEngine.compile(
+            scriptText = project.scriptText,
+            characters = project.characters,
+            audioAssets = project.audioAssets,
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+        )
         val ready = if (project.timelineEvents.isEmpty()) project.copy(timelineEvents = compiled.events) else project
         _uiState.update {
             it.copy(
@@ -666,6 +674,68 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Added character $newName")
     }
 
+    fun addCharacterFromCatalog(entry: CharacterCatalogEntry) {
+        val existing = _uiState.value.activeProject?.characters.orEmpty()
+        val existingNames = existing.map { it.name.uppercase() }.toSet()
+        var uniqueName = entry.scriptName.uppercase()
+        var suffix = 2
+        while (uniqueName in existingNames) {
+            uniqueName = "${entry.scriptName.uppercase()}_$suffix"
+            suffix++
+        }
+        val index = existing.size
+        val col = index % 4
+        val row = index / 4
+        val offsetX = when (col) {
+            0 -> -1.4f
+            1 -> 1.4f
+            2 -> -2.7f
+            else -> 2.7f
+        }
+        val offsetZ = 0.45f - row * 1.15f
+        val facingYaw = if (offsetX < 0f) 18f else -18f
+        val created = entry.toCharacterProfile(
+            resolvedName = uniqueName,
+            x = offsetX,
+            z = offsetZ,
+            rotationY = facingYaw
+        )
+        updateActiveProject { it.copy(characters = it.characters + created) }
+        _uiState.update { it.copy(selectedCharacterId = created.id) }
+        showToast("Added ${entry.displayName} ($uniqueName)")
+    }
+
+    fun setCharacterSpecies(char: CharacterProfile, species: CharacterSpecies) {
+        if (char.species == species) return
+        val updated = if (species.isAnimal) {
+            val template = CharacterCatalog.ALL_ENTRIES.firstOrNull { it.species == species }
+            if (template != null) {
+                char.copy(
+                    species = species,
+                    presetType = CharacterPresetType.ANIMAL,
+                    shirtColorHex = template.primaryColorHex,
+                    pantsColorHex = template.secondaryColorHex,
+                    accentColorHex = template.accentColorHex,
+                    accessoryColorHex = template.accentColorHex,
+                    skinColorHex = template.skinOrBellyHex,
+                    hairColorHex = template.hairOrManeHex,
+                    shoesColorHex = template.shoesOrPawsHex,
+                    scale = template.scale
+                )
+            } else {
+                char.copy(species = species, presetType = CharacterPresetType.ANIMAL)
+            }
+        } else {
+            char.copy(
+                species = CharacterSpecies.HUMAN,
+                presetType = if (char.presetType == CharacterPresetType.ANIMAL) CharacterPresetType.CUSTOM else char.presetType,
+                scale = char.scale.coerceIn(0.85f, 1.15f)
+            )
+        }
+        updateCharacter(updated)
+        showToast("${char.name} form: ${species.displayName}")
+    }
+
     fun updateCharacter(updated: CharacterProfile, recordUndo: Boolean = true) {
         updateActiveProject(recordUndo = recordUndo) { p ->
             p.copy(characters = p.characters.map { if (it.id == updated.id) updated else it })
@@ -820,7 +890,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateScriptText(newText: String) {
         val project = _uiState.value.activeProject ?: return
-        val compiled = ScriptEngine.compile(newText, project.characters, project.audioAssets)
+        val compiled = ScriptEngine.compile(
+            scriptText = newText,
+            characters = project.characters,
+            audioAssets = project.audioAssets,
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+        )
         _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
         updateActiveProject(recordUndo = false) { p ->
             val updatedLangs = p.languageVersions.map {
@@ -832,7 +907,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun compileScriptToTimeline() {
         val project = _uiState.value.activeProject ?: return
-        val result = ScriptEngine.compile(project.scriptText, project.characters, project.audioAssets)
+        val result = ScriptEngine.compile(
+            scriptText = project.scriptText,
+            characters = project.characters,
+            audioAssets = project.audioAssets,
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+        )
         _uiState.update { it.copy(diagnostics = result.diagnostics) }
         if (result.events.isNotEmpty()) {
             updateActiveProject { p ->
@@ -868,7 +948,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Add at least one dialogue line to Auto-Direct")
             return
         }
-        val compiled = ScriptEngine.compile(directed.directedScript, project.characters, project.audioAssets)
+        val compiled = ScriptEngine.compile(
+            scriptText = directed.directedScript,
+            characters = project.characters,
+            audioAssets = project.audioAssets,
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+        )
         updateActiveProject { p ->
             val updatedLangs = p.languageVersions.map {
                 if (it.code == p.activeLanguageCode) it.copy(scriptText = directed.directedScript) else it
@@ -888,15 +973,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Generates offline Android TTS voice files for every dialogue line in the current script
-     * that does not already reference an existing audio clip, using each character's own VoiceProfile,
-     * attaches `| audio: <file>` to those lines, and compiles the timeline with lip-sync.
+     * that does not already reference an existing audio clip, using native hi-IN male/female voices
+     * for Hindi, NFC normalization, Hinglish-to-Devanagari transliteration, -45 dB silence trimming,
+     * sequential take filenames (sheru_01.wav, raju_01.wav), and exact millisecond timeline sync.
      */
     fun generateOfflineTtsVoicesForScript() {
         val project = _uiState.value.activeProject ?: return
         if (_uiState.value.isGeneratingTts) return
 
-        val parsed = ScriptEngine.compile(project.scriptText, project.characters, project.audioAssets)
-        val existingFileNames = project.audioAssets.map { it.fileName.lowercase() }.toSet()
+        val parsed = ScriptEngine.compile(
+            scriptText = project.scriptText,
+            characters = project.characters,
+            audioAssets = project.audioAssets,
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+        )
+        val existingFileNames = project.audioAssets.map { it.fileName.lowercase() }.toMutableSet()
         val unvoicedCmds = parsed.statements
             .filterIsInstance<ScriptStatement.CharacterActionCmd>()
             .filter { cmd ->
@@ -922,6 +1013,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val lines = project.scriptText.lines().toMutableList()
             val generatedAssets = mutableListOf<AudioAsset>()
+            val perCharTakeCounter = mutableMapOf<String, Int>()
             var lastError: Throwable? = null
 
             for ((index, cmd) in unvoicedCmds.withIndex()) {
@@ -936,11 +1028,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val dialogue = cmd.dialogueText?.trim().orEmpty()
                 if (dialogue.isEmpty()) continue
 
+                val safePrefix = character.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "actor" }
+                var takeIdx = (perCharTakeCounter[safePrefix] ?: 0) + 1
+                var candidateFileName = "${safePrefix}_${"%02d".format(takeIdx)}.wav"
+                while (candidateFileName.lowercase() in existingFileNames) {
+                    takeIdx++
+                    candidateFileName = "${safePrefix}_${"%02d".format(takeIdx)}.wav"
+                }
+                perCharTakeCounter[safePrefix] = takeIdx
+                existingFileNames.add(candidateFileName.lowercase())
+
                 val res = audioEngine.synthesizeTtsToAsset(
                     dialogueText = dialogue,
                     characterName = character.name,
                     characterId = character.id,
-                    voiceProfile = character.voiceProfile
+                    voiceProfile = character.voiceProfile,
+                    activeProjectLangCode = project.activeLanguageCode,
+                    characterPresetType = character.presetType,
+                    preferredFileName = candidateFileName
                 )
                 res.onSuccess { asset ->
                     generatedAssets += asset
@@ -949,9 +1054,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         val original = lines[lineIdx]
                         val closeBracket = original.indexOf(']')
                         if (closeBracket > 0 && !original.substring(0, closeBracket).contains("audio:", ignoreCase = true)) {
-                            lines[lineIdx] = original.substring(0, closeBracket) +
-                                " | audio: ${asset.fileName}" +
-                                original.substring(closeBracket)
+                            val cleanSubtitle = asset.generatedDialogueText?.takeIf { it.isNotBlank() } ?: dialogue
+                            val headWithAudio = original.substring(0, closeBracket) + " | audio: ${asset.fileName}]"
+                            lines[lineIdx] = "$headWithAudio: \"$cleanSubtitle\""
                         }
                     }
                 }.onFailure { err ->
@@ -976,7 +1081,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
             val updatedScript = lines.joinToString("\n")
             val combinedAssets = project.audioAssets + generatedAssets
-            val recompiled = ScriptEngine.compile(updatedScript, project.characters, combinedAssets)
+            val recompiled = ScriptEngine.compile(
+                scriptText = updatedScript,
+                characters = project.characters,
+                audioAssets = combinedAssets,
+                pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+            )
 
             updateActiveProject { p ->
                 val updatedLangs = p.languageVersions.map {
@@ -1000,14 +1110,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     selectedAudioId = generatedAssets.last().id
                 )
             }
-            showToast("Generated ${generatedAssets.size} offline voices & compiled timeline!")
+            showToast("Generated ${generatedAssets.size} silence-trimmed voice takes & locked timeline sync!")
         }
     }
 
     fun switchLanguageVersion(langCode: String) {
         val project = _uiState.value.activeProject ?: return
         val target = project.languageVersions.firstOrNull { it.code == langCode } ?: return
-        val compiled = ScriptEngine.compile(target.scriptText, project.characters, project.audioAssets)
+        val compiled = ScriptEngine.compile(
+            scriptText = target.scriptText,
+            characters = project.characters,
+            audioAssets = project.audioAssets,
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+        )
         _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
         updateActiveProject { p ->
             p.copy(
@@ -1217,9 +1332,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 dialogueText = trimmed,
                 characterName = character.name,
                 characterId = character.id,
-                voiceProfile = voiceProfile
+                voiceProfile = voiceProfile,
+                activeProjectLangCode = project.activeLanguageCode,
+                characterPresetType = character.presetType
             )
             result.onSuccess { asset ->
+                val cleanSub = asset.generatedDialogueText?.takeIf { it.isNotBlank() } ?: trimmed
                 updateActiveProject { p ->
                     p.copy(
                         audioAssets = p.audioAssets + asset,
@@ -1229,7 +1347,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                     voiceProfile = voiceProfile.copy(
                                         source = CharacterVoiceSource.TTS_OFFLINE,
                                         voiceAssetId = asset.id,
-                                        lastDialogueText = trimmed
+                                        lastDialogueText = cleanSub
                                     )
                                 )
                             } else {
@@ -1250,10 +1368,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     addVoiceAssetToTimelineAtPlayhead(
                         asset = asset,
                         characterId = character.id,
-                        subtitleText = trimmed
+                        subtitleText = cleanSub
                     )
                 } else {
-                    showToast("Generated ${character.name} voice (${"%.1f".format(asset.durationSec)}s)")
+                    showToast("Generated ${character.name} voice (${asset.durationMs}ms trimmed)")
                 }
                 if (autoPreview) {
                     audioEngine.previewAudioAsset(viewModelScope, asset)

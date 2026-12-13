@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,6 +69,8 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine3d.EvaluatedSceneFrame
@@ -299,7 +302,7 @@ fun ScriptEditorScreen(
             )
         }
 
-        // Syntax-Highlighted Screenplay Editor with 100+ Numbered Lines (Auto-Expanding Unlimited)
+        // Syntax-Highlighted Screenplay Editor supporting 100 to 1000+ Numbered Lines smoothly
         Surface(
             modifier = Modifier
                 .weight(1f)
@@ -309,12 +312,36 @@ fun ScriptEditorScreen(
             border = BorderStroke(1.dp, StudioBorder)
         ) {
             val scrollState = rememberScrollState()
-            val lines = textFieldValue.text.lines()
-            val visibleLineCount = maxOf(100, lines.size)
-            val errorLines = state.diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }.map { it.lineNumber }.toSet()
+            val capacityTiers = remember { listOf(100, 250, 500, 1000) }
+            var selectedLineCapacity by remember { mutableIntStateOf(100) }
+            val lineCount = remember(textFieldValue.text) {
+                if (textFieldValue.text.isEmpty()) 1 else textFieldValue.text.count { it == '\n' } + 1
+            }
+            val visibleLineCount = maxOf(selectedLineCapacity, lineCount)
+            val errorLines = remember(state.diagnostics) {
+                state.diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }.map { it.lineNumber }.toSet()
+            }
+            val gutterText = remember(visibleLineCount, lineCount, errorLines) {
+                buildAnnotatedString {
+                    val activeStyle = SpanStyle(color = StudioTextSecondary)
+                    val mutedStyle = SpanStyle(color = StudioTextMuted.copy(alpha = 0.45f))
+                    val errorStyle = SpanStyle(color = StudioError, fontWeight = FontWeight.Bold)
+                    for (lineNo in 1..visibleLineCount) {
+                        val style = when {
+                            lineNo in errorLines -> errorStyle
+                            lineNo <= lineCount -> activeStyle
+                            else -> mutedStyle
+                        }
+                        withStyle(style) {
+                            append(lineNo.toString())
+                        }
+                        if (lineNo < visibleLineCount) append('\n')
+                    }
+                }
+            }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Editor Mini Header: Line Count + 1-Tap Paste & Clear
+                // Editor Mini Header: Line Count, 100-1000 Line Capacity Switcher, Paste & Clear
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -323,11 +350,33 @@ fun ScriptEditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "${lines.size} lines · 100+ capacity",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = StudioTextSecondary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "$lineCount / $visibleLineCount L",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = StudioTextSecondary
+                        )
+                        TextButton(
+                            onClick = {
+                                val nextIdx = (capacityTiers.indexOf(selectedLineCapacity) + 1) % capacityTiers.size
+                                selectedLineCapacity = capacityTiers[nextIdx]
+                                viewModel.showToast("Editor lines set to $selectedLineCapacity (auto-expands beyond 1000)")
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .testTag("script_line_capacity_button")
+                        ) {
+                            Text(
+                                text = "Lines: $selectedLineCapacity ▾",
+                                color = StudioAccentSecondary,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -340,7 +389,11 @@ fun ScriptEditorScreen(
                                     val clean = clipText.replace("\r\n", "\n")
                                     textFieldValue = TextFieldValue(clean, TextRange(clean.length))
                                     viewModel.updateScriptText(clean)
-                                    viewModel.showToast("Pasted ${clean.lines().size} script lines")
+                                    val pastedLines = clean.count { it == '\n' } + 1
+                                    if (pastedLines > selectedLineCapacity) {
+                                        selectedLineCapacity = capacityTiers.firstOrNull { it >= pastedLines } ?: 1000
+                                    }
+                                    viewModel.showToast("Pasted $pastedLines script lines")
                                 } else {
                                     viewModel.showToast("Clipboard is empty")
                                 }
@@ -386,29 +439,19 @@ fun ScriptEditorScreen(
                         .verticalScroll(scrollState)
                         .padding(10.dp)
                 ) {
-                    // Line number gutter (always shows at least 100 numbered lines, expands automatically)
-                    Column(
-                        modifier = Modifier.width(44.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        for (i in 0 until visibleLineCount) {
-                            val lineNo = i + 1
-                            Text(
-                                text = "$lineNo",
-                                style = TextStyle(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 13.sp,
-                                    lineHeight = 21.sp,
-                                    color = when {
-                                        lineNo in errorLines -> StudioError
-                                        lineNo <= lines.size -> StudioTextSecondary
-                                        else -> StudioTextMuted.copy(alpha = 0.45f)
-                                    }
-                                ),
-                                modifier = Modifier.padding(end = 8.dp)
-                            )
-                        }
-                    }
+                    // Single-Text high-performance line number gutter (supports 100 to 1000+ lines with zero jank)
+                    Text(
+                        text = gutterText,
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 21.sp,
+                            textAlign = TextAlign.End
+                        ),
+                        modifier = Modifier
+                            .width(48.dp)
+                            .padding(end = 8.dp)
+                    )
 
                     BasicTextField(
                         value = textFieldValue,
@@ -527,48 +570,70 @@ private fun computeLineStartOffset(text: String, lineNumber: Int): Int {
 }
 
 private object ScriptSyntaxTransformation : VisualTransformation {
+    private val commentStyle = SpanStyle(color = StudioTextMuted)
+    private val sceneStyle = SpanStyle(color = StudioAccentTertiary, fontWeight = FontWeight.SemiBold)
+    private val camStyle = SpanStyle(color = StudioAccentSecondary, fontWeight = FontWeight.SemiBold)
+    private val audioStyle = SpanStyle(color = StudioSuccess, fontWeight = FontWeight.SemiBold)
+    private val timingStyle = SpanStyle(color = StudioWarning)
+    private val actorStyle = SpanStyle(color = StudioAccentPrimary, fontWeight = FontWeight.Medium)
+    private val audioTagStyle = SpanStyle(color = StudioSuccess)
+    private val dialogueStyle = SpanStyle(color = Color(0xFFFFE4A3), fontWeight = FontWeight.Medium)
+
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
+        val len = raw.length
         val highlighted = buildAnnotatedString {
             append(raw)
-            var idx = 0
-            for (line in raw.lines()) {
-                val start = idx
-                val trimmed = line.trimStart()
-                val lead = line.length - trimmed.length
-                val s = start + lead
-                when {
-                    trimmed.startsWith("#") || trimmed.startsWith("//") -> {
-                        addStyle(SpanStyle(color = StudioTextMuted), start, start + line.length)
-                    }
-                    trimmed.startsWith("[SCENE", ignoreCase = true) -> {
-                        addStyle(SpanStyle(color = StudioAccentTertiary, fontWeight = FontWeight.SemiBold), s, start + line.length)
-                    }
-                    trimmed.startsWith("[CAM", ignoreCase = true) -> {
-                        addStyle(SpanStyle(color = StudioAccentSecondary, fontWeight = FontWeight.SemiBold), s, start + line.length)
-                    }
-                    trimmed.startsWith("[SFX", ignoreCase = true) || trimmed.startsWith("[MUSIC", ignoreCase = true) -> {
-                        addStyle(SpanStyle(color = StudioSuccess, fontWeight = FontWeight.SemiBold), s, start + line.length)
-                    }
-                    trimmed.startsWith("[WAIT", ignoreCase = true) || trimmed.startsWith("[TRANSITION", ignoreCase = true) -> {
-                        addStyle(SpanStyle(color = StudioWarning), s, start + line.length)
-                    }
-                    trimmed.startsWith("[") -> {
-                        val close = line.indexOf(']')
-                        if (close > 0) {
-                            addStyle(SpanStyle(color = StudioAccentPrimary, fontWeight = FontWeight.Medium), start, start + close + 1)
-                            val audioIdx = line.indexOf("audio:", ignoreCase = true)
-                            if (audioIdx in 1 until close) {
-                                addStyle(SpanStyle(color = StudioSuccess), start + audioIdx, start + close)
+            var start = 0
+            while (start <= len) {
+                val nl = raw.indexOf('\n', start)
+                val end = if (nl == -1) len else nl
+                if (end > start) {
+                    var s = start
+                    while (s < end && raw[s].isWhitespace()) s++
+                    if (s < end) {
+                        val c0 = raw[s]
+                        when {
+                            c0 == '#' || (c0 == '/' && s + 1 < end && raw[s + 1] == '/') -> {
+                                addStyle(commentStyle, start, end)
                             }
-                            val q1 = line.indexOf('"', close)
-                            if (q1 > close) {
-                                addStyle(SpanStyle(color = Color(0xFFFFE4A3), fontWeight = FontWeight.Medium), start + q1, start + line.length)
+                            c0 == '[' -> {
+                                when {
+                                    raw.regionMatches(s, "[SCENE", 0, 6, ignoreCase = true) -> {
+                                        addStyle(sceneStyle, s, end)
+                                    }
+                                    raw.regionMatches(s, "[CAM", 0, 4, ignoreCase = true) -> {
+                                        addStyle(camStyle, s, end)
+                                    }
+                                    raw.regionMatches(s, "[SFX", 0, 4, ignoreCase = true) ||
+                                        raw.regionMatches(s, "[MUSIC", 0, 6, ignoreCase = true) -> {
+                                        addStyle(audioStyle, s, end)
+                                    }
+                                    raw.regionMatches(s, "[WAIT", 0, 5, ignoreCase = true) ||
+                                        raw.regionMatches(s, "[TRANSITION", 0, 11, ignoreCase = true) -> {
+                                        addStyle(timingStyle, s, end)
+                                    }
+                                    else -> {
+                                        val close = raw.indexOf(']', s)
+                                        if (close in (s + 1) until end) {
+                                            addStyle(actorStyle, start, close + 1)
+                                            val audioIdx = raw.indexOf("audio:", s, ignoreCase = true)
+                                            if (audioIdx in (s + 1) until close) {
+                                                addStyle(audioTagStyle, audioIdx, close)
+                                            }
+                                            val q1 = raw.indexOf('"', close + 1)
+                                            if (q1 in (close + 1) until end) {
+                                                addStyle(dialogueStyle, q1, end)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                idx += line.length + 1
+                if (nl == -1) break
+                start = nl + 1
             }
         }
         return TransformedText(highlighted, OffsetMapping.Identity)

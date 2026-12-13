@@ -22,8 +22,11 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.audio.AudioStudioEngine
@@ -122,7 +125,7 @@ class VideoExporter(
             val width = settings.resolution.width
             val height = settings.resolution.height
             val fps = settings.fps.coerceIn(24, 60)
-            val durationSec = project.totalDurationSec.coerceIn(1f, 600f)
+            val durationSec = project.totalDurationSec.coerceIn(1f, 1200f)
             val totalFrames = (durationSec * fps).toInt().coerceAtLeast(1)
 
             // Pre-flight free storage check (estimated size * 2 safety buffer, minimum 25 MB)
@@ -218,7 +221,14 @@ class VideoExporter(
                     flipBitmapVerticallyInPlace(frameBitmap, pixels, flippedRow)
 
                     if (settings.burnSubtitles && project.subtitleStyle.visible && !eval.activeSubtitle.isNullOrBlank()) {
-                        drawSubtitleOnBitmap(frameBitmap, eval.activeSubtitle, project.subtitleStyle, subtitleTypeface)
+                        drawSubtitleOnBitmap(
+                            bitmap = frameBitmap,
+                            text = eval.activeSubtitle,
+                            style = project.subtitleStyle,
+                            typeface = subtitleTypeface,
+                            activeWordStart = eval.activeWordStart,
+                            activeWordEnd = eval.activeWordEnd
+                        )
                     }
 
                     val canvas = encoderInputSurface.lockCanvas(null)
@@ -474,7 +484,14 @@ class VideoExporter(
         return runCatching { ResourcesCompat.getFont(context, resId) }.getOrNull() ?: Typeface.DEFAULT_BOLD
     }
 
-    private fun drawSubtitleOnBitmap(bitmap: Bitmap, text: String, style: SubtitleStyle, typeface: Typeface) {
+    private fun drawSubtitleOnBitmap(
+        bitmap: Bitmap,
+        text: String,
+        style: SubtitleStyle,
+        typeface: Typeface,
+        activeWordStart: Int = -1,
+        activeWordEnd: Int = -1
+    ) {
         val canvas = Canvas(bitmap)
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
@@ -490,13 +507,26 @@ class VideoExporter(
             }
         }
 
+        val styledText: CharSequence = if (activeWordStart in text.indices && activeWordEnd in (activeWordStart + 1)..text.length) {
+            SpannableString(text).apply {
+                setSpan(
+                    ForegroundColorSpan(Color.rgb(255, 209, 102)),
+                    activeWordStart,
+                    activeWordEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+        } else {
+            text
+        }
+
         val maxW = (w * style.maxWidthFraction).toInt().coerceAtLeast(100)
         val align = when (style.alignment) {
             SubtitleAlignment.LEFT -> Layout.Alignment.ALIGN_NORMAL
             SubtitleAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
             SubtitleAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
         }
-        val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, maxW)
+        val layout = StaticLayout.Builder.obtain(styledText, 0, styledText.length, textPaint, maxW)
             .setAlignment(align)
             .setLineSpacing(0f, style.lineSpacing)
             .build()

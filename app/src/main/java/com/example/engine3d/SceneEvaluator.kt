@@ -76,6 +76,8 @@ data class EvaluatedSceneFrame(
     val camera: EvaluatedCamera,
     val activeSubtitle: String?,
     val activeSpeaker: String?,
+    val activeWordStart: Int = -1,
+    val activeWordEnd: Int = -1,
     val transitionFadeAlpha: Float,
     val selectedCharacterId: String? = null,
     val showGrid: Boolean = true,
@@ -114,24 +116,46 @@ object SceneEvaluator {
             project.lighting
         }
 
-        // 2. Evaluate Characters (positions, eased animations, hold poses, intensity, expressions, lip-sync)
-        val evaluatedChars = project.characters.filter { it.visible }.map { char ->
-            evaluateCharacter(project, char, timeSec, audioEngine)
+        // 2. Active Dialogue & Subtitle (audio-locked speaker & WordBoundary window)
+        val activeDialogue = project.timelineEvents.lastOrNull {
+            it.trackType == TrackType.DIALOGUE &&
+                timeSec >= it.startTimeSec &&
+                timeSec <= it.endTimeSec
         }
-
-        // 3. Evaluate Cinematic Camera
-        val camera = if (manualCameraOverride) {
-            computeManualCamera(manualCamera, evaluatedChars)
-        } else {
-            evaluateTimelineCamera(project, timeSec, evaluatedChars, manualCamera)
-        }
-
-        // 4. Active Subtitle
         val activeSub = project.timelineEvents.lastOrNull {
             it.trackType == TrackType.SUBTITLE &&
                 timeSec >= it.startTimeSec &&
                 timeSec <= it.endTimeSec &&
                 !it.subtitleText.isNullOrBlank()
+        }
+        val activeSpeakerName = activeDialogue?.characterName ?: activeSub?.characterName
+
+        // Compute active WordBoundary range for synchronized subtitle word highlighting
+        val activeWord = if (activeDialogue != null) {
+            audioEngine?.getActiveWordTiming(project, timeSec) ?: run {
+                val asset = project.audioAssets.firstOrNull {
+                    it.fileName.equals(activeDialogue.audioFileName, ignoreCase = true)
+                }
+                if (asset != null) {
+                    val localT = (timeSec - activeDialogue.startTimeSec) * asset.playbackSpeed + asset.trimStartSec
+                    AudioStudioEngine.findActiveWordTiming(asset, localT)
+                } else null
+            }
+        } else null
+
+        // 3. Evaluate Characters (positions, eased animations, hold poses, intensity, expressions, strict active-speaker lip-sync)
+        val rawEvaluatedChars = project.characters.filter { it.visible }.map { char ->
+            evaluateCharacter(project, char, timeSec, audioEngine, activeDialogue)
+        }
+
+        // Turn-to-Speaker trigger: listeners smoothly look/turn toward the active speaker during each dialogue take
+        val evaluatedChars = applyTurnToSpeaker(rawEvaluatedChars, activeSpeakerName, activeDialogue, timeSec)
+
+        // 4. Evaluate Cinematic Camera
+        val camera = if (manualCameraOverride) {
+            computeManualCamera(manualCamera, evaluatedChars)
+        } else {
+            evaluateTimelineCamera(project, timeSec, evaluatedChars, manualCamera)
         }
 
         // 5. Active Transition fade
@@ -147,6 +171,14 @@ object SceneEvaluator {
             sin(u * PI.toFloat()).coerceIn(0f, 1f)
         } else 0f
 
+        val subtitleText = activeSub?.subtitleText
+        val safeWordStart = if (activeWord != null && subtitleText != null && activeWord.charStart in subtitleText.indices) {
+            activeWord.charStart
+        } else -1
+        val safeWordEnd = if (safeWordStart >= 0 && activeWord != null && subtitleText != null) {
+            activeWord.charEnd.coerceIn(safeWordStart, subtitleText.length)
+        } else -1
+
         return EvaluatedSceneFrame(
             timeSec = timeSec,
             environment = activeEnv,
@@ -157,8 +189,10 @@ object SceneEvaluator {
             props = project.props,
             characters = evaluatedChars,
             camera = camera,
-            activeSubtitle = activeSub?.subtitleText,
-            activeSpeaker = activeSub?.characterName,
+            activeSubtitle = subtitleText,
+            activeSpeaker = activeSpeakerName,
+            activeWordStart = safeWordStart,
+            activeWordEnd = safeWordEnd,
             transitionFadeAlpha = fadeAlpha,
             selectedCharacterId = selectedCharacterId,
             showGrid = showGrid,
@@ -166,11 +200,50 @@ object SceneEvaluator {
         )
     }
 
+    private fun applyTurnToSpeaker(
+        chars: List<EvaluatedCharacter>,
+        activeSpeakerName: String?,
+        activeDialogue: com.example.model.TimelineEvent?,
+        timeSec: Float
+    ): List<EvaluatedCharacter> {
+        if (activeSpeakerName.isNullOrBlank() || chars.size < 2) return chars
+        val speaker = chars.firstOrNull { it.profile.name.equals(activeSpeakerName, ignoreCase = true) }
+            ?: return chars
+        // Smooth 0.22s turn-in locked to the exact dialogue start timestamp
+        val turnWeight = if (activeDialogue != null) {
+            smoothStep(((timeSec - activeDialogue.startTimeSec) / 0.22f).coerceIn(0f, 1f))
+        } else {
+            1f
+        }
+        return chars.map { ch ->
+            if (ch.profile.id == speaker.profile.id) {
+                ch
+            } else {
+                val dx = speaker.worldX - ch.worldX
+                val dz = speaker.worldZ - ch.worldZ
+                if (dx * dx + dz * dz < 0.04f) {
+                    ch
+                } else {
+                    val desiredYaw = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                    var delta = ((desiredYaw - ch.rotationY + 540f) % 360f) - 180f
+                    delta = delta.coerceIn(-48f, 48f)
+                    val blendedBodyRot = ch.rotationY + delta * 0.45f * turnWeight
+                    val blendedHeadYaw = (ch.pose.headYaw + delta * 0.55f * turnWeight).coerceIn(-42f, 42f)
+                    ch.copy(
+                        rotationY = blendedBodyRot,
+                        pose = ch.pose.copy(headYaw = blendedHeadYaw)
+                    )
+                }
+            }
+        }
+    }
+
     private fun evaluateCharacter(
         project: StoryProject,
         char: CharacterProfile,
         timeSec: Float,
-        audioEngine: AudioStudioEngine?
+        audioEngine: AudioStudioEngine?,
+        activeDialogue: com.example.model.TimelineEvent?
     ): EvaluatedCharacter {
         val charEvents = project.timelineEvents
             .filter { it.trackType == TrackType.CHARACTER && it.characterName.equals(char.name, ignoreCase = true) }
@@ -243,8 +316,27 @@ object SceneEvaluator {
             }
         }
 
-        val mouthOpen = audioEngine?.getMouthOpenAmount(project, char.name, timeSec)
-            ?: fallbackSubtitleSpeechEnvelope(project, char.name, timeSec)
+        val mouthOpen = if (activeDialogue != null) {
+            // Strict active-speaker RMS + WordBoundary lip-sync: only the active speaker's mouth moves
+            if (activeDialogue.characterName.equals(char.name, ignoreCase = true)) {
+                audioEngine?.getMouthOpenAmount(project, char.name, timeSec) ?: run {
+                    val asset = project.audioAssets.firstOrNull {
+                        it.fileName.equals(activeDialogue.audioFileName, ignoreCase = true)
+                    }
+                    if (asset != null) {
+                        val localT = (timeSec - activeDialogue.startTimeSec) * asset.playbackSpeed + asset.trimStartSec
+                        AudioStudioEngine.evaluateMouthOpenForAsset(asset, localT, project.lipSyncSettings)
+                    } else {
+                        fallbackSubtitleSpeechEnvelope(project, char.name, timeSec)
+                    }
+                }
+            } else {
+                0f
+            }
+        } else {
+            audioEngine?.getMouthOpenAmount(project, char.name, timeSec)
+                ?: fallbackSubtitleSpeechEnvelope(project, char.name, timeSec)
+        }
 
         val finalAnim = if (mouthOpen > 0.12f && activeAnim == AnimationState.IDLE) AnimationState.TALK else activeAnim
 

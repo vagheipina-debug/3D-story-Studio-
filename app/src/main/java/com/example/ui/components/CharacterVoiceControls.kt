@@ -44,12 +44,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.audio.HindiTextProcessor
 import com.example.audio.OfflineTtsVoiceInfo
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
 import com.example.model.CharacterProfile
 import com.example.model.CharacterVoiceProfile
 import com.example.model.CharacterVoiceSource
+import com.example.model.VoiceGender
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StudioAccentPrimary
 import com.example.ui.theme.StudioAccentSecondary
@@ -532,26 +534,55 @@ private fun OfflineTtsGeneratorForm(
         }
     }
 
-    // Pitch & Speech Rate Sliders
+    // Native Hindi Male / Female Voice Role Selector
+    Text(
+        text = "Voice Gender (Hindi: hi-IN Madhur / Swara)",
+        style = MaterialTheme.typography.labelMedium,
+        color = StudioTextSecondary
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(VoiceGender.entries) { gender ->
+            StudioSelectChip(
+                label = gender.displayName,
+                selected = profile.voiceGender == gender,
+                accent = StudioAccentPrimary,
+                onClick = {
+                    onUpdateProfile(
+                        profile.copy(
+                            source = CharacterVoiceSource.TTS_OFFLINE,
+                            voiceGender = gender
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("voice_gender_${gender.name.lowercase()}")
+            )
+        }
+    }
+
+    // Pitch & Speech Rate Sliders (automatically kept inside safe ±12% pitch / ±10% rate for Hindi)
+    val isHindiSelected = HindiTextProcessor.isHindiLocale(profile.ttsLanguageTag) ||
+        HindiTextProcessor.containsDevanagari(dialogueInput)
+    val pitchRange = if (isHindiSelected) HindiTextProcessor.HINDI_MIN_PITCH..HindiTextProcessor.HINDI_MAX_PITCH else 0.65f..1.55f
+    val rateRange = if (isHindiSelected) HindiTextProcessor.HINDI_MIN_RATE..HindiTextProcessor.HINDI_MAX_RATE else 0.70f..1.45f
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         StudioSliderRow(
-            label = "Voice Pitch",
-            value = profile.ttsPitch,
-            valueRange = 0.55f..1.75f,
+            label = if (isHindiSelected) "Pitch (Safe ±15Hz)" else "Voice Pitch",
+            value = profile.ttsPitch.coerceIn(pitchRange.start, pitchRange.endInclusive),
+            valueRange = pitchRange,
             onValueChange = { p ->
                 onUpdateProfile(profile.copy(ttsPitch = p))
             },
-            valueDisplay = "${"%.2f".format(profile.ttsPitch)}x",
+            valueDisplay = "${"%.2f".format(profile.ttsPitch.coerceIn(pitchRange.start, pitchRange.endInclusive))}x",
             modifier = Modifier.weight(1f)
         )
         StudioSliderRow(
-            label = "Speed",
-            value = profile.ttsSpeechRate,
-            valueRange = 0.65f..1.55f,
+            label = if (isHindiSelected) "Rate (Safe ±10%)" else "Speed",
+            value = profile.ttsSpeechRate.coerceIn(rateRange.start, rateRange.endInclusive),
+            valueRange = rateRange,
             onValueChange = { r ->
                 onUpdateProfile(profile.copy(ttsSpeechRate = r))
             },
-            valueDisplay = "${"%.2f".format(profile.ttsSpeechRate)}x",
+            valueDisplay = "${"%.2f".format(profile.ttsSpeechRate.coerceIn(rateRange.start, rateRange.endInclusive))}x",
             modifier = Modifier.weight(1f)
         )
     }

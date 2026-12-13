@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.CharacterCatalog
 import com.example.data.SampleProjectFactory
 import com.example.engine3d.SceneEvaluator
 import com.example.engine3d.ScenePaletteEngine
@@ -11,6 +12,7 @@ import com.example.model.AudioAsset
 import com.example.model.AudioCategory
 import com.example.model.CameraMovement
 import com.example.model.CameraPreset
+import com.example.model.CharacterSpecies
 import com.example.model.CharacterVoiceProfile
 import com.example.model.CharacterVoiceSource
 import com.example.model.DiagnosticSeverity
@@ -322,5 +324,66 @@ class ScriptEngineTest {
         assertEquals("Auto-directed script must compile with zero warnings: ${compiled.diagnostics}", 0, compiled.warningCount)
         val sceneEvents = compiled.events.filter { it.trackType == TrackType.SCENE }
         assertTrue("Expected >= 2 distinct timeline scenes", sceneEvents.map { it.environment }.distinct().size >= 2)
+    }
+
+    @Test
+    fun characterCatalogContains100PlusCharactersAndAllBasicAnimals() {
+        val all = CharacterCatalog.ALL_ENTRIES
+        assertTrue("Expected at least 100 characters in catalog, got ${all.size}", all.size >= 100)
+        assertEquals("All catalog entry IDs must be unique", all.size, all.map { it.id }.toSet().size)
+
+        val expectedAnimals = CharacterSpecies.entries.filter { it.isAnimal }.toSet()
+        assertTrue("Expected at least 20 basic animals, got ${expectedAnimals.size}", expectedAnimals.size >= 20)
+        val catalogAnimalSpecies = all.map { it.species }.filter { it.isAnimal }.toSet()
+        assertEquals("Every basic animal species must be present in CharacterCatalog", expectedAnimals, catalogAnimalSpecies)
+
+        // Verify Moshi JSON round-trip preserves CharacterProfile.species for animals & humans
+        val lionProfile = all.first { it.species == CharacterSpecies.LION }
+            .toCharacterProfile(resolvedName = "LION", x = -1.2f, z = 0.4f)
+        val duckProfile = all.first { it.species == CharacterSpecies.DUCK }
+            .toCharacterProfile(resolvedName = "DUCK", x = 1.2f, z = 0.4f)
+        val base = SampleProjectFactory.createTownSquareShowdown(demoAudio)
+        val animalProject = base.copy(characters = base.characters + listOf(lionProfile, duckProfile))
+
+        val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
+        val adapter = moshi.adapter(StoryProject::class.java)
+        val decoded = requireNotNull(adapter.fromJson(adapter.toJson(animalProject)))
+        assertEquals(CharacterSpecies.HUMAN, decoded.characters[0].species)
+        assertEquals(CharacterSpecies.LION, decoded.characters.first { it.name == "LION" }.species)
+        assertEquals(CharacterSpecies.DUCK, decoded.characters.first { it.name == "DUCK" }.species)
+    }
+
+    @Test
+    fun scriptEngineCompiles1000LineScriptDeterministically() {
+        val base = SampleProjectFactory.createTownSquareShowdown(demoAudio)
+        val extraAnimals = listOf(CharacterSpecies.LION, CharacterSpecies.DOG, CharacterSpecies.ELEPHANT, CharacterSpecies.DUCK).mapIndexed { idx, sp ->
+            CharacterCatalog.ALL_ENTRIES.first { it.species == sp }
+                .toCharacterProfile(resolvedName = sp.name, x = -2f + idx * 1.3f, z = 0.2f)
+        }
+        val cast = base.characters + extraAnimals
+        val actorNames = listOf("SHERU", "RAJU", "LION", "DOG", "ELEPHANT", "DUCK")
+        val environments = listOf("Park", "Village", "Mountain", "Town Square")
+
+        // Build an exact 1,000-line valid multi-scene screenplay (250 blocks × 4 lines = 1,000 lines)
+        val sb = StringBuilder(48_000)
+        for (block in 0 until 250) {
+            val env = environments[block % environments.size]
+            val actor = actorNames[block % actorNames.size]
+            sb.append("[SCENE: ").append(env).append(", Day]\n")
+            sb.append("[CAM: Medium Shot, Static, target=").append(actor).append(", duration=1.5s]\n")
+            sb.append("[").append(actor).append(", talk, duration=1.5s]: \"Line ").append(block + 1).append(" from ").append(actor).append(".\"\n")
+            sb.append("[WAIT: 0.2s]")
+            if (block < 249) sb.append('\n')
+        }
+        val script1000 = sb.toString()
+        assertEquals(1000, script1000.lines().size)
+
+        val compiled1 = ScriptEngine.compile(script1000, cast, base.audioAssets)
+        val compiled2 = ScriptEngine.compile(script1000, cast, base.audioAssets)
+        assertFalse("1000-line script should compile with 0 errors: ${compiled1.diagnostics}", compiled1.hasErrors)
+        assertEquals("1000-line script should compile with 0 warnings: ${compiled1.diagnostics}", 0, compiled1.warningCount)
+        assertEquals(compiled1.events.size, compiled2.events.size)
+        assertEquals(250, compiled1.events.count { it.trackType == TrackType.SUBTITLE })
+        assertEquals(250, compiled1.events.count { it.trackType == TrackType.CAMERA })
     }
 }

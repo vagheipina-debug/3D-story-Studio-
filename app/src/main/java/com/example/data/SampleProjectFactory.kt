@@ -177,6 +177,9 @@ object SampleProjectFactory {
                 hairStyle = HairStyle.CAP,
                 accessory = AccessoryType.NONE
             )
+            CharacterPresetType.ANIMAL -> CharacterCatalog.ALL_ENTRIES
+                .first { it.species == com.example.model.CharacterSpecies.DOG }
+                .toCharacterProfile(name, x = x, z = z, rotationY = rotY)
             CharacterPresetType.CUSTOM -> CharacterProfile(
                 name = name,
                 presetType = preset,

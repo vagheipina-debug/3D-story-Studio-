@@ -6,6 +6,7 @@ import android.opengl.Matrix
 import com.example.model.AccessoryType
 import com.example.model.AnimationStyle
 import com.example.model.CharacterProfile
+import com.example.model.CharacterSpecies
 import com.example.model.EnvironmentPreset
 import com.example.model.EyeStyle
 import com.example.model.FacialExpression
@@ -403,6 +404,10 @@ class StudioGLRenderer(
         drawOutlines: Boolean
     ) {
         val c = ec.profile
+        if (c.species != CharacterSpecies.HUMAN) {
+            drawEvaluatedAnimal(ec, shadowsEnabled, shadowStrength, isSelected, is25D, drawOutlines)
+            return
+        }
         val p = ec.pose
         val s = c.scale.coerceIn(0.6f, 1.6f)
         val limb = c.limbLength.coerceIn(0.8f, 1.25f)
@@ -640,6 +645,479 @@ class StudioGLRenderer(
             endOutlinePass()
         }
         renderBodyPass(isOutlinePass = false)
+    }
+
+    /**
+     * Renders stylized low-poly 3D animals (all 26 basic species: quadrupeds, birds, monkey, frog, turtle)
+     * with articulated limbs/wings/tails, species anatomy (ears, manes, antlers, trunks, beaks, shells),
+     * animated lip-sync mouth/beak opening, and full Cel-Toon outline & 2.5D support.
+     */
+    private fun drawEvaluatedAnimal(
+        ec: EvaluatedCharacter,
+        shadowsEnabled: Boolean,
+        shadowStrength: Float,
+        isSelected: Boolean,
+        is25D: Boolean,
+        drawOutlines: Boolean
+    ) {
+        val c = ec.profile
+        val p = ec.pose
+        val s = c.scale.coerceIn(0.6f, 1.6f)
+        val hs = c.headScale.coerceIn(0.82f, 1.38f)
+        val tw = c.torsoWidth.coerceIn(0.8f, 1.3f)
+
+        val (bodyR, bodyG, bodyB) = WorldGeometry.hexToRgb(c.shirtColorHex)
+        val (secR, secG, secB) = WorldGeometry.hexToRgb(c.pantsColorHex)
+        val (bellyR, bellyG, bellyB) = WorldGeometry.hexToRgb(c.skinColorHex)
+        val (maneR, maneG, maneB) = WorldGeometry.hexToRgb(c.hairColorHex)
+        val (accR, accG, accB) = WorldGeometry.hexToRgb(c.accentColorHex, Triple(0.95f, 0.65f, 0.2f))
+        val (eyeR, eyeG, eyeB) = WorldGeometry.hexToRgb(c.eyeColorHex)
+
+        if (shadowsEnabled) {
+            val shadowAlpha = (0.20f + shadowStrength * 0.45f).coerceIn(0.16f, 0.65f)
+            drawBox(ec.worldX, 0.015f, ec.worldZ, 1.15f * s, 0.015f, 1.15f * s, 0.03f, 0.04f, 0.07f, 0f, alpha = shadowAlpha)
+        }
+        if (isSelected) {
+            drawBox(ec.worldX, 0.025f, ec.worldZ, 1.38f * s, 0.02f, 1.38f * s, 0.39f, 0.52f, 1.0f, 0.85f, alpha = 0.55f)
+        }
+
+        val root = FloatArray(16)
+        Matrix.setIdentityM(root, 0)
+        Matrix.translateM(root, 0, ec.worldX, ec.worldY + p.bobY * s, ec.worldZ)
+        val effectiveRotY = if (is25D) ec.rotationY * 0.45f + sin(p.bobY * 10f) * 4f else ec.rotationY
+        Matrix.rotateM(root, 0, effectiveRotY, 0f, 1f, 0f)
+        val zScale = if (is25D) s * 0.68f else s
+        Matrix.scaleM(root, 0, s, s, zScale)
+
+        val isBird = c.species in setOf(
+            CharacterSpecies.DUCK, CharacterSpecies.CHICKEN, CharacterSpecies.EAGLE,
+            CharacterSpecies.PENGUIN, CharacterSpecies.OWL
+        )
+        val isMonkey = c.species == CharacterSpecies.MONKEY
+        val isFrog = c.species == CharacterSpecies.FROG
+        val isTurtle = c.species == CharacterSpecies.TURTLE
+
+        fun renderAnimalPass(isOutlinePass: Boolean) {
+            if (isOutlinePass) beginOutlinePass() else if (outlinePassActive) endOutlinePass()
+
+            when {
+                isBird -> {
+                    // Bipedal Stylized Bird (Duck, Chicken, Eagle, Penguin, Owl)
+                    val isPenguin = c.species == CharacterSpecies.PENGUIN
+                    val legH = if (isPenguin) 0.22f else 0.34f
+                    val bodyW = if (isPenguin) 0.54f * tw else 0.52f * tw
+                    val bodyH = if (isPenguin) 0.78f else 0.50f
+                    val bodyL = if (isPenguin) 0.46f else 0.64f
+                    val bodyY = legH + bodyH * 0.46f
+
+                    // Feet & Legs
+                    drawLimb(root, -0.14f, legH, 0f, p.leftLegPitch, 0f, 0.09f, legH, 0.11f, accR, accG, accB, accR, accG, accB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, 0.14f, legH, 0f, p.rightLegPitch, 0f, 0.09f, legH, 0.11f, accR, accG, accB, accR, accG, accB, isLeg = true, outlineOnly = isOutlinePass)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(root, -0.14f, 0.03f, 0.08f, 0.17f, 0.05f, 0.22f, accR, accG, accB)
+                        drawMatrixBox(root, 0.14f, 0.03f, 0.08f, 0.17f, 0.05f, 0.22f, accR, accG, accB)
+                    }
+
+                    // Body + Belly
+                    val bodyM = root.clone()
+                    Matrix.translateM(bodyM, 0, 0f, bodyY, 0f)
+                    Matrix.rotateM(bodyM, 0, p.torsoLean * 0.6f, 1f, 0f, 0f)
+                    drawMatrixBox(bodyM, 0f, 0f, 0f, bodyW, bodyH, bodyL, bodyR, bodyG, bodyB)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(bodyM, 0f, -0.02f, bodyL * 0.42f, bodyW * 0.72f, bodyH * 0.76f, 0.10f, bellyR, bellyG, bellyB)
+                    }
+
+                    // Flapping Wings
+                    val wingFlap = p.leftArmRoll * 0.7f + abs(p.leftArmPitch) * 0.55f
+                    val wingSpan = if (c.species == CharacterSpecies.EAGLE) 0.56f else 0.34f
+                    for (side in listOf(-1f, 1f)) {
+                        val wM = bodyM.clone()
+                        Matrix.translateM(wM, 0, side * (bodyW * 0.52f), 0.08f, 0f)
+                        Matrix.rotateM(wM, 0, side * (14f + wingFlap), 0f, 0f, 1f)
+                        drawMatrixBox(wM, side * 0.06f, -wingSpan * 0.35f, -0.02f, 0.10f, wingSpan, bodyL * 0.68f, secR, secG, secB)
+                    }
+
+                    // Tail feathers
+                    drawMatrixBox(bodyM, 0f, 0.06f, -bodyL * 0.56f, bodyW * 0.46f, 0.16f, 0.24f, secR, secG, secB)
+
+                    // Head + Beak + Lip-Sync
+                    val headM = bodyM.clone()
+                    Matrix.translateM(headM, 0, 0f, bodyH * 0.55f, if (isPenguin) 0.02f else bodyL * 0.22f)
+                    Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
+                    Matrix.rotateM(headM, 0, p.headPitch, 1f, 0f, 0f)
+                    Matrix.scaleM(headM, 0, hs, hs, hs)
+
+                    val headR = if (c.species == CharacterSpecies.EAGLE) bellyR else bodyR
+                    val headG = if (c.species == CharacterSpecies.EAGLE) bellyG else bodyG
+                    val headB = if (c.species == CharacterSpecies.EAGLE) bellyB else bodyB
+                    drawMatrixBox(headM, 0f, 0.20f, 0f, 0.42f, 0.40f, 0.40f, headR, headG, headB)
+
+                    // Species crest/tufts
+                    if (c.species == CharacterSpecies.CHICKEN) {
+                        drawMatrixBox(headM, 0f, 0.44f, 0.02f, 0.09f, 0.14f, 0.24f, accR, accG, accB)
+                        drawMatrixBox(headM, 0f, 0.04f, 0.22f, 0.08f, 0.10f, 0.08f, accR, accG, accB)
+                    } else if (c.species == CharacterSpecies.OWL) {
+                        drawMatrixBox(headM, -0.17f, 0.43f, 0.02f, 0.09f, 0.12f, 0.09f, maneR, maneG, maneB)
+                        drawMatrixBox(headM, 0.17f, 0.43f, 0.02f, 0.09f, 0.12f, 0.09f, maneR, maneG, maneB)
+                    }
+
+                    // Upper & Lower Beak (Lip-Sync jaw!)
+                    val beakW = if (c.species == CharacterSpecies.DUCK) 0.24f else 0.14f
+                    val beakL = if (c.species == CharacterSpecies.DUCK) 0.24f else 0.18f
+                    drawMatrixBox(headM, 0f, 0.18f, 0.22f + beakL * 0.35f, beakW, 0.08f, beakL, accR, accG, accB)
+                    val jawDrop = ec.mouthOpen.coerceIn(0f, 1f) * 0.085f
+                    drawMatrixBox(headM, 0f, 0.11f - jawDrop, 0.20f + beakL * 0.30f, beakW * 0.88f, 0.06f, beakL * 0.85f, accR * 0.85f, accG * 0.85f, accB * 0.85f)
+
+                    if (!isOutlinePass) {
+                        drawAnimalEyes(headM, 0.12f, 0.25f, 0.205f, eyeR, eyeG, eyeB, ec.expression, isOwl = c.species == CharacterSpecies.OWL)
+                    }
+                }
+
+                isFrog -> {
+                    // Crouched Wide Pond Frog with Bulging Top Eyes & Lip-Sync Mouth
+                    drawMatrixBox(root, 0f, 0.26f, 0f, 0.68f * tw, 0.34f, 0.66f, bodyR, bodyG, bodyB)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(root, 0f, 0.16f, 0.06f, 0.56f * tw, 0.14f, 0.56f, bellyR, bellyG, bellyB)
+                    }
+                    // 4 Crouched Frog Legs
+                    drawLimb(root, -0.34f, 0.24f, 0.18f, p.leftArmPitch * 0.4f, 0f, 0.14f, 0.24f, 0.16f, secR, secG, secB, bodyR, bodyG, bodyB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, 0.34f, 0.24f, 0.18f, p.rightArmPitch * 0.4f, 0f, 0.14f, 0.24f, 0.16f, secR, secG, secB, bodyR, bodyG, bodyB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, -0.38f, 0.26f, -0.18f, p.leftLegPitch * 0.5f, 0f, 0.18f, 0.26f, 0.22f, secR, secG, secB, bodyR, bodyG, bodyB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, 0.38f, 0.26f, -0.18f, p.rightLegPitch * 0.5f, 0f, 0.18f, 0.26f, 0.22f, secR, secG, secB, bodyR, bodyG, bodyB, isLeg = true, outlineOnly = isOutlinePass)
+
+                    // Frog Head + Top Bulging Eyes
+                    val headM = root.clone()
+                    Matrix.translateM(headM, 0, 0f, 0.42f, 0.16f)
+                    Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
+                    Matrix.scaleM(headM, 0, hs, hs, hs)
+                    drawMatrixBox(headM, 0f, 0.12f, 0.02f, 0.62f, 0.28f, 0.48f, bodyR, bodyG, bodyB)
+                    drawMatrixBox(headM, -0.18f, 0.32f, 0.08f, 0.17f, 0.17f, 0.17f, bodyR, bodyG, bodyB)
+                    drawMatrixBox(headM, 0.18f, 0.32f, 0.08f, 0.17f, 0.17f, 0.17f, bodyR, bodyG, bodyB)
+                    if (!isOutlinePass) {
+                        drawAnimalEyes(headM, 0.18f, 0.33f, 0.17f, eyeR, eyeG, eyeB, ec.expression)
+                        val mouthH = 0.04f + ec.mouthOpen.coerceIn(0f, 1f) * 0.11f
+                        drawMatrixBox(headM, 0f, 0.07f, 0.265f, 0.40f, mouthH, 0.03f, 0.72f, 0.20f, 0.25f)
+                    }
+                }
+
+                isMonkey -> {
+                    // Agile Semi-Bipedal Monkey with Round Ears, Face Mask & Long Curled Tail
+                    val legH = 0.52f
+                    val hipY = legH + 0.06f
+                    val torsoH = 0.56f
+                    drawLimb(root, -0.15f * tw, hipY, 0f, p.leftLegPitch, 0f, 0.18f, legH, 0.18f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, 0.15f * tw, hipY, 0f, p.rightLegPitch, 0f, 0.18f, legH, 0.18f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = true, outlineOnly = isOutlinePass)
+
+                    val upper = root.clone()
+                    Matrix.translateM(upper, 0, 0f, hipY, 0f)
+                    Matrix.rotateM(upper, 0, p.torsoTwist, 0f, 1f, 0f)
+                    Matrix.rotateM(upper, 0, p.torsoLean, 1f, 0f, 0f)
+                    drawMatrixBox(upper, 0f, torsoH * 0.5f, 0f, 0.48f * tw, torsoH, 0.32f, bodyR, bodyG, bodyB)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(upper, 0f, torsoH * 0.48f, 0.15f, 0.32f * tw, torsoH * 0.72f, 0.06f, bellyR, bellyG, bellyB)
+                    }
+                    // Long swinging arms
+                    drawLimb(upper, -0.34f * tw, torsoH - 0.08f, 0f, p.leftArmPitch, p.leftArmRoll, 0.15f, 0.62f, 0.16f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = false, outlineOnly = isOutlinePass)
+                    drawLimb(upper, 0.34f * tw, torsoH - 0.08f, 0f, p.rightArmPitch, p.rightArmRoll, 0.15f, 0.62f, 0.16f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = false, outlineOnly = isOutlinePass)
+
+                    // Long Curling Tail
+                    val tailWag = sin(p.leftLegPitch * 0.06f) * 14f
+                    val tailM = upper.clone()
+                    Matrix.translateM(tailM, 0, 0f, 0.12f, -0.18f)
+                    Matrix.rotateM(tailM, 0, tailWag, 0f, 1f, 0f)
+                    drawMatrixBox(tailM, 0f, 0.04f, -0.22f, 0.08f, 0.08f, 0.42f, secR, secG, secB)
+                    drawMatrixBox(tailM, 0f, 0.24f, -0.40f, 0.08f, 0.36f, 0.08f, secR, secG, secB)
+                    drawMatrixBox(tailM, 0f, 0.40f, -0.30f, 0.08f, 0.08f, 0.18f, secR, secG, secB)
+
+                    // Head + Round Monkey Ears + Muzzle
+                    val headM = upper.clone()
+                    Matrix.translateM(headM, 0, 0f, torsoH + 0.02f, 0f)
+                    Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
+                    Matrix.rotateM(headM, 0, p.headPitch, 1f, 0f, 0f)
+                    Matrix.scaleM(headM, 0, hs, hs, hs)
+                    drawMatrixBox(headM, 0f, 0.28f, 0f, 0.48f, 0.46f, 0.44f, bodyR, bodyG, bodyB)
+                    drawMatrixBox(headM, -0.29f, 0.30f, 0f, 0.12f, 0.18f, 0.08f, bellyR, bellyG, bellyB)
+                    drawMatrixBox(headM, 0.29f, 0.30f, 0f, 0.12f, 0.18f, 0.08f, bellyR, bellyG, bellyB)
+                    drawMatrixBox(headM, 0f, 0.20f, 0.22f, 0.34f, 0.22f, 0.16f, bellyR, bellyG, bellyB)
+                    if (!isOutlinePass) {
+                        drawAnimalEyes(headM, 0.11f, 0.33f, 0.225f, eyeR, eyeG, eyeB, ec.expression)
+                        val mH = 0.035f + ec.mouthOpen.coerceIn(0f, 1f) * 0.09f
+                        drawMatrixBox(headM, 0f, 0.15f, 0.305f, 0.18f, mH, 0.02f, 0.55f, 0.16f, 0.18f)
+                    }
+                }
+
+                else -> {
+                    // Quadruped Animal Rig (18 species including Dog, Cat, Lion, Tiger, Elephant, Horse, Cow, Sheep, Goat, Pig, Bear, Rabbit, Deer, Fox, Wolf, Panda, Giraffe, Zebra, Turtle)
+                    val isElephant = c.species == CharacterSpecies.ELEPHANT
+                    val isGiraffe = c.species == CharacterSpecies.GIRAFFE
+                    val isHorseOrZebra = c.species == CharacterSpecies.HORSE || c.species == CharacterSpecies.ZEBRA
+                    val isDeer = c.species == CharacterSpecies.DEER
+                    val isSheep = c.species == CharacterSpecies.SHEEP
+                    val isBearOrPanda = c.species == CharacterSpecies.BEAR || c.species == CharacterSpecies.PANDA
+                    val isRabbit = c.species == CharacterSpecies.RABBIT
+
+                    val legH = when {
+                        isTurtle -> 0.22f
+                        isRabbit -> 0.34f
+                        isGiraffe || isHorseOrZebra || isDeer -> 0.72f
+                        isElephant -> 0.62f
+                        else -> 0.46f
+                    }
+                    val legThick = when {
+                        isElephant -> 0.24f
+                        isBearOrPanda -> 0.20f
+                        isDeer || isGiraffe -> 0.12f
+                        else -> 0.15f
+                    }
+                    val bodyW = when {
+                        isTurtle -> 0.78f * tw
+                        isElephant -> 0.86f * tw
+                        isSheep -> 0.74f * tw
+                        isBearOrPanda -> 0.68f * tw
+                        isDeer -> 0.46f * tw
+                        else -> 0.54f * tw
+                    }
+                    val bodyH = when {
+                        isTurtle -> 0.36f
+                        isElephant -> 0.68f
+                        isSheep -> 0.56f
+                        isBearOrPanda -> 0.54f
+                        else -> 0.44f
+                    }
+                    val bodyL = when {
+                        isTurtle -> 0.92f
+                        isElephant -> 1.18f
+                        isHorseOrZebra || isGiraffe -> 1.02f
+                        isRabbit -> 0.66f
+                        else -> 0.90f
+                    }
+                    val bodyY = legH + bodyH * 0.45f
+                    val legX = bodyW * 0.35f
+                    val legZ = bodyL * 0.34f
+
+                    // 4 Articulated Legs (diagonal gait)
+                    val lR = if (c.species == CharacterSpecies.PANDA || isSheep) secR else bodyR * 0.92f
+                    val lG = if (c.species == CharacterSpecies.PANDA || isSheep) secG else bodyG * 0.92f
+                    val lB = if (c.species == CharacterSpecies.PANDA || isSheep) secB else bodyB * 0.92f
+                    drawLimb(root, -legX, legH, legZ, p.leftLegPitch, 0f, legThick, legH, legThick, lR, lG, lB, secR, secG, secB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, legX, legH, legZ, p.rightLegPitch, 0f, legThick, legH, legThick, lR, lG, lB, secR, secG, secB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, -legX, legH, -legZ, p.rightLegPitch, 0f, legThick, legH, legThick, lR, lG, lB, secR, secG, secB, isLeg = true, outlineOnly = isOutlinePass)
+                    drawLimb(root, legX, legH, -legZ, p.leftLegPitch, 0f, legThick, legH, legThick, lR, lG, lB, secR, secG, secB, isLeg = true, outlineOnly = isOutlinePass)
+
+                    // Torso / Shell / Wool / Stripes / Spots
+                    val bodyM = root.clone()
+                    Matrix.translateM(bodyM, 0, 0f, bodyY, 0f)
+                    Matrix.rotateM(bodyM, 0, p.torsoLean * 0.4f, 1f, 0f, 0f)
+                    drawMatrixBox(bodyM, 0f, 0f, 0f, bodyW, bodyH, bodyL, bodyR, bodyG, bodyB)
+
+                    if (!isOutlinePass) {
+                        when (c.species) {
+                            CharacterSpecies.TURTLE -> {
+                                // Layered domed shell top & golden rim
+                                drawMatrixBox(bodyM, 0f, bodyH * 0.45f, 0f, bodyW * 0.78f, 0.16f, bodyL * 0.78f, secR, secG, secB)
+                                drawMatrixBox(bodyM, 0f, -bodyH * 0.38f, 0f, bodyW * 1.04f, 0.08f, bodyL * 1.02f, accR, accG, accB)
+                            }
+                            CharacterSpecies.TIGER, CharacterSpecies.ZEBRA -> {
+                                for (sz in listOf(-0.28f, -0.08f, 0.12f, 0.30f)) {
+                                    drawMatrixBox(bodyM, 0f, 0.04f, sz * bodyL, bodyW + 0.02f, bodyH * 0.82f, 0.07f, secR, secG, secB)
+                                }
+                            }
+                            CharacterSpecies.COW, CharacterSpecies.GIRAFFE -> {
+                                drawMatrixBox(bodyM, -bodyW * 0.22f, 0.08f, 0.12f, bodyW * 0.58f, 0.18f, 0.22f, secR, secG, secB)
+                                drawMatrixBox(bodyM, bodyW * 0.22f, -0.02f, -0.18f, bodyW * 0.58f, 0.20f, 0.24f, secR, secG, secB)
+                            }
+                            CharacterSpecies.PANDA -> {
+                                drawMatrixBox(bodyM, 0f, 0.02f, bodyL * 0.22f, bodyW + 0.03f, bodyH + 0.02f, 0.24f, secR, secG, secB)
+                            }
+                            CharacterSpecies.DOG -> {
+                                // Bright Collar
+                                drawMatrixBox(bodyM, 0f, 0.10f, bodyL * 0.48f, bodyW * 0.72f, 0.11f, 0.12f, accR, accG, accB)
+                            }
+                            else -> {
+                                drawMatrixBox(bodyM, 0f, -bodyH * 0.36f, 0f, bodyW * 0.72f, 0.12f, bodyL * 0.78f, bellyR, bellyG, bellyB)
+                            }
+                        }
+                    }
+
+                    // Animated Tail
+                    val tailM = bodyM.clone()
+                    Matrix.translateM(tailM, 0, 0f, bodyH * 0.24f, -bodyL * 0.50f)
+                    val wag = sin(p.leftLegPitch * 0.08f + p.bobY * 18f) * 18f
+                    Matrix.rotateM(tailM, 0, wag, 0f, 1f, 0f)
+                    when (c.species) {
+                        CharacterSpecies.RABBIT, CharacterSpecies.BEAR, CharacterSpecies.SHEEP, CharacterSpecies.PANDA, CharacterSpecies.DEER ->
+                            drawMatrixBox(tailM, 0f, 0f, -0.08f, 0.16f, 0.16f, 0.16f, bellyR, bellyG, bellyB)
+                        CharacterSpecies.FOX, CharacterSpecies.WOLF -> {
+                            drawMatrixBox(tailM, 0f, 0.04f, -0.22f, 0.18f, 0.18f, 0.42f, bodyR, bodyG, bodyB)
+                            if (!isOutlinePass) drawMatrixBox(tailM, 0f, 0.05f, -0.44f, 0.15f, 0.15f, 0.14f, bellyR, bellyG, bellyB)
+                        }
+                        CharacterSpecies.CAT -> {
+                            drawMatrixBox(tailM, 0f, 0.22f, -0.14f, 0.08f, 0.44f, 0.08f, bodyR, bodyG, bodyB)
+                        }
+                        CharacterSpecies.LION -> {
+                            drawMatrixBox(tailM, 0f, -0.06f, -0.24f, 0.08f, 0.08f, 0.44f, bodyR, bodyG, bodyB)
+                            drawMatrixBox(tailM, 0f, -0.06f, -0.48f, 0.16f, 0.16f, 0.16f, maneR, maneG, maneB)
+                        }
+                        else -> drawMatrixBox(tailM, 0f, -0.08f, -0.18f, 0.10f, 0.24f, 0.12f, maneR, maneG, maneB)
+                    }
+
+                    // Neck + Head Assembly
+                    val neckH = when {
+                        isGiraffe -> 0.88f
+                        isHorseOrZebra || isDeer -> 0.40f
+                        isTurtle -> 0.10f
+                        else -> 0.16f
+                    }
+                    val headM = bodyM.clone()
+                    Matrix.translateM(headM, 0, 0f, bodyH * 0.34f, bodyL * 0.48f)
+                    if (neckH > 0.20f) {
+                        drawMatrixBox(headM, 0f, neckH * 0.45f, 0.04f, 0.24f, neckH, 0.26f, bodyR, bodyG, bodyB)
+                        if (isHorseOrZebra && !isOutlinePass) {
+                            drawMatrixBox(headM, 0f, neckH * 0.48f, -0.11f, 0.10f, neckH * 0.92f, 0.10f, maneR, maneG, maneB)
+                        }
+                        Matrix.translateM(headM, 0, 0f, neckH * 0.88f, 0.06f)
+                    } else if (isTurtle) {
+                        Matrix.translateM(headM, 0, 0f, -0.04f, 0.16f)
+                    }
+                    Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
+                    Matrix.rotateM(headM, 0, p.headPitch, 1f, 0f, 0f)
+                    Matrix.scaleM(headM, 0, hs, hs, hs)
+
+                    val headW = if (isElephant) 0.56f else 0.46f
+                    val headH = if (isElephant) 0.52f else 0.42f
+                    val headL = if (isElephant) 0.52f else 0.44f
+                    val hR = if (isSheep) bellyR else if (isTurtle) bellyR else bodyR
+                    val hG = if (isSheep) bellyG else if (isTurtle) bellyG else bodyG
+                    val hB = if (isSheep) bellyB else if (isTurtle) bellyB else bodyB
+                    drawMatrixBox(headM, 0f, headH * 0.5f, 0.08f, headW, headH, headL, hR, hG, hB)
+
+                    // Lion Mane / Sheep Wool Top
+                    if (c.species == CharacterSpecies.LION) {
+                        drawMatrixBox(headM, 0f, headH * 0.52f, -0.02f, headW * 1.48f, headH * 1.45f, 0.24f, maneR, maneG, maneB)
+                    } else if (isSheep) {
+                        drawMatrixBox(headM, 0f, headH + 0.04f, 0.02f, headW * 1.12f, 0.16f, headL * 0.96f, bodyR, bodyG, bodyB)
+                    }
+
+                    // Snout / Muzzle / Elephant Trunk + Lip-Sync Lower Jaw
+                    val jawDrop = ec.mouthOpen.coerceIn(0f, 1f) * 0.08f
+                    if (isElephant) {
+                        // Iconic curved Elephant Trunk + Ivory Tusks
+                        drawMatrixBox(headM, 0f, 0.14f, 0.40f, 0.17f, 0.28f, 0.18f, bodyR, bodyG, bodyB)
+                        drawMatrixBox(headM, 0f, -0.10f + jawDrop * 0.6f, 0.46f, 0.14f, 0.28f, 0.14f, bodyR, bodyG, bodyB)
+                        drawMatrixBox(headM, -0.16f, 0.08f, 0.42f, 0.07f, 0.07f, 0.30f, accR, accG, accB)
+                        drawMatrixBox(headM, 0.16f, 0.08f, 0.42f, 0.07f, 0.07f, 0.30f, accR, accG, accB)
+                    } else {
+                        val snoutW = when (c.species) {
+                            CharacterSpecies.PIG, CharacterSpecies.COW -> 0.30f
+                            CharacterSpecies.FOX, CharacterSpecies.WOLF -> 0.20f
+                            else -> 0.24f
+                        }
+                        val snoutL = when (c.species) {
+                            CharacterSpecies.HORSE, CharacterSpecies.ZEBRA, CharacterSpecies.WOLF, CharacterSpecies.FOX -> 0.30f
+                            CharacterSpecies.CAT, CharacterSpecies.RABBIT -> 0.14f
+                            else -> 0.22f
+                        }
+                        val snR = if (c.species == CharacterSpecies.PIG || c.species == CharacterSpecies.COW) bellyR else bellyR
+                        val snG = if (c.species == CharacterSpecies.PIG || c.species == CharacterSpecies.COW) bellyG else bellyG
+                        val snB = if (c.species == CharacterSpecies.PIG || c.species == CharacterSpecies.COW) bellyB else bellyB
+                        drawMatrixBox(headM, 0f, 0.17f, 0.26f + snoutL * 0.35f, snoutW, 0.15f, snoutL, snR, snG, snB)
+                        drawMatrixBox(headM, 0f, 0.07f - jawDrop, 0.24f + snoutL * 0.30f, snoutW * 0.85f, 0.07f, snoutL * 0.85f, snR * 0.85f, snG * 0.85f, snB * 0.85f)
+                        if (!isOutlinePass) {
+                            // Nose tip
+                            val noseColor = if (c.species == CharacterSpecies.CAT || c.species == CharacterSpecies.RABBIT) Triple(0.95f, 0.56f, 0.64f) else Triple(0.10f, 0.10f, 0.13f)
+                            drawMatrixBox(headM, 0f, 0.21f, 0.28f + snoutL * 0.82f, 0.09f, 0.06f, 0.04f, noseColor.first, noseColor.second, noseColor.third)
+                        }
+                        if (c.species == CharacterSpecies.GOAT) {
+                            // Goatee beard
+                            drawMatrixBox(headM, 0f, -0.02f - jawDrop, 0.30f, 0.10f, 0.14f, 0.08f, maneR, maneG, maneB)
+                        }
+                    }
+
+                    // Species Ears, Horns & Antlers
+                    when (c.species) {
+                        CharacterSpecies.ELEPHANT -> {
+                            drawMatrixBox(headM, -0.44f, 0.26f, 0.02f, 0.34f, 0.44f, 0.08f, bodyR * 0.94f, bodyG * 0.94f, bodyB * 0.94f)
+                            drawMatrixBox(headM, 0.44f, 0.26f, 0.02f, 0.34f, 0.44f, 0.08f, bodyR * 0.94f, bodyG * 0.94f, bodyB * 0.94f)
+                        }
+                        CharacterSpecies.RABBIT -> {
+                            drawMatrixBox(headM, -0.12f, 0.64f, 0.04f, 0.11f, 0.46f, 0.09f, bodyR, bodyG, bodyB)
+                            drawMatrixBox(headM, 0.12f, 0.64f, 0.04f, 0.11f, 0.46f, 0.09f, bodyR, bodyG, bodyB)
+                            if (!isOutlinePass) {
+                                drawMatrixBox(headM, -0.12f, 0.64f, 0.09f, 0.06f, 0.36f, 0.03f, accR, accG, accB)
+                                drawMatrixBox(headM, 0.12f, 0.64f, 0.09f, 0.06f, 0.36f, 0.03f, accR, accG, accB)
+                            }
+                        }
+                        CharacterSpecies.DOG -> {
+                            // Floppy hanging ears
+                            drawMatrixBox(headM, -0.26f, 0.22f, 0.06f, 0.10f, 0.28f, 0.14f, maneR, maneG, maneB)
+                            drawMatrixBox(headM, 0.26f, 0.22f, 0.06f, 0.10f, 0.28f, 0.14f, maneR, maneG, maneB)
+                        }
+                        CharacterSpecies.DEER -> {
+                            drawMatrixBox(headM, -0.14f, 0.56f, 0.02f, 0.06f, 0.30f, 0.06f, maneR, maneG, maneB)
+                            drawMatrixBox(headM, 0.14f, 0.56f, 0.02f, 0.06f, 0.30f, 0.06f, maneR, maneG, maneB)
+                            drawMatrixBox(headM, -0.22f, 0.64f, 0.02f, 0.16f, 0.06f, 0.06f, maneR, maneG, maneB)
+                            drawMatrixBox(headM, 0.22f, 0.64f, 0.02f, 0.16f, 0.06f, 0.06f, maneR, maneG, maneB)
+                        }
+                        CharacterSpecies.COW, CharacterSpecies.GOAT -> {
+                            drawMatrixBox(headM, -0.22f, 0.48f, 0.02f, 0.08f, 0.18f, 0.08f, accR, accG, accB)
+                            drawMatrixBox(headM, 0.22f, 0.48f, 0.02f, 0.08f, 0.18f, 0.08f, accR, accG, accB)
+                        }
+                        CharacterSpecies.GIRAFFE -> {
+                            drawMatrixBox(headM, -0.11f, 0.52f, 0.04f, 0.06f, 0.18f, 0.06f, maneR, maneG, maneB)
+                            drawMatrixBox(headM, 0.11f, 0.52f, 0.04f, 0.06f, 0.18f, 0.06f, maneR, maneG, maneB)
+                        }
+                        CharacterSpecies.TURTLE -> Unit
+                        else -> {
+                            // Perky / Round Ears (Cat, Fox, Wolf, Bear, Panda, Lion, Tiger, Horse, Zebra, Pig, Sheep)
+                            val earH = if (c.species in setOf(CharacterSpecies.FOX, CharacterSpecies.WOLF, CharacterSpecies.CAT)) 0.20f else 0.14f
+                            val eR = if (c.species == CharacterSpecies.PANDA) secR else maneR
+                            val eG = if (c.species == CharacterSpecies.PANDA) secG else maneG
+                            val eB = if (c.species == CharacterSpecies.PANDA) secB else maneB
+                            drawMatrixBox(headM, -0.17f, headH + earH * 0.4f, 0.04f, 0.12f, earH, 0.10f, eR, eG, eB)
+                            drawMatrixBox(headM, 0.17f, headH + earH * 0.4f, 0.04f, 0.12f, earH, 0.10f, eR, eG, eB)
+                        }
+                    }
+
+                    // Expressive Cartoon Eyes (+ Panda Black Eye Patches)
+                    if (!isOutlinePass) {
+                        if (c.species == CharacterSpecies.PANDA) {
+                            drawMatrixBox(headM, -0.13f, 0.27f, 0.305f, 0.14f, 0.13f, 0.02f, secR, secG, secB)
+                            drawMatrixBox(headM, 0.13f, 0.27f, 0.305f, 0.14f, 0.13f, 0.02f, secR, secG, secB)
+                        }
+                        drawAnimalEyes(headM, 0.13f, 0.27f, 0.312f, eyeR, eyeG, eyeB, ec.expression)
+                    }
+                }
+            }
+        }
+
+        if (drawOutlines) {
+            renderAnimalPass(isOutlinePass = true)
+            endOutlinePass()
+        }
+        renderAnimalPass(isOutlinePass = false)
+    }
+
+    private fun drawAnimalEyes(
+        headM: FloatArray,
+        eyeX: Float,
+        eyeY: Float,
+        eyeZ: Float,
+        eyeR: Float,
+        eyeG: Float,
+        eyeB: Float,
+        expression: FacialExpression,
+        isOwl: Boolean = false
+    ) {
+        val eyeScaleY = if (expression == FacialExpression.SHOCKED) 1.30f else 1.0f
+        val sizeMult = if (isOwl) 1.35f else 1.0f
+        for (ex in listOf(-eyeX, eyeX)) {
+            if (isOwl) {
+                drawMatrixBox(headM, ex, eyeY, eyeZ - 0.005f, 0.15f, 0.15f, 0.02f, 0.95f, 0.78f, 0.28f)
+            }
+            drawMatrixBox(headM, ex, eyeY, eyeZ, 0.095f * sizeMult, 0.095f * sizeMult * eyeScaleY, 0.02f, 0.98f, 0.98f, 1f)
+            drawMatrixBox(headM, ex, eyeY, eyeZ + 0.01f, 0.056f * sizeMult, 0.062f * sizeMult * eyeScaleY, 0.02f, eyeR, eyeG, eyeB)
+            drawMatrixBox(headM, ex + 0.015f, eyeY + 0.016f, eyeZ + 0.02f, 0.022f, 0.022f, 0.012f, 1f, 1f, 1f, emissive = 0.7f)
+        }
     }
 
     private fun beginOutlinePass() {

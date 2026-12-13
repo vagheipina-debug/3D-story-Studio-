@@ -25,15 +25,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -47,14 +44,15 @@ import androidx.compose.ui.unit.dp
 import com.example.model.AccessoryType
 import com.example.model.AnimationState
 import com.example.model.BodyProportionPreset
-import com.example.model.CharacterPresetType
 import com.example.model.CharacterProfile
+import com.example.model.CharacterSpecies
 import com.example.model.EyeStyle
 import com.example.model.FacialExpression
 import com.example.model.HairStyle
 import com.example.model.HeadProportionPreset
 import com.example.model.MouthStyle
 import com.example.model.OutfitColorPreset
+import com.example.ui.components.CharacterLibraryDialog
 import com.example.ui.components.CharacterTurntable3D
 import com.example.ui.components.CharacterVoiceInspectorContent
 import com.example.ui.components.StudioColorSwatches
@@ -166,31 +164,11 @@ fun CharacterCreatorScreen(
     }
 
     if (showAddPresetDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddPresetDialog = false },
-            containerColor = StudioElevatedPanel,
-            title = { Text("Choose Character Preset", color = StudioTextPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CharacterPresetType.entries.chunked(2).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            row.forEach { preset ->
-                                StudioSelectChip(
-                                    label = preset.displayName,
-                                    selected = false,
-                                    onClick = {
-                                        viewModel.addCharacterFromPreset(preset)
-                                        showAddPresetDialog = false
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAddPresetDialog = false }) { Text("Close", color = StudioTextSecondary) }
+        CharacterLibraryDialog(
+            onDismiss = { showAddPresetDialog = false },
+            onSelectEntry = { entry ->
+                viewModel.addCharacterFromCatalog(entry)
+                showAddPresetDialog = false
             }
         )
     }
@@ -221,7 +199,7 @@ private fun CharacterRosterBar(
             }
             item {
                 StudioSelectChip(
-                    label = "Add",
+                    label = "Library (100+)",
                     selected = true,
                     icon = Icons.Filled.Add,
                     accent = StudioAccentSecondary,
@@ -336,6 +314,21 @@ private fun CharacterInspectorPanel(
         ) {
             when (category) {
                 CharCategory.STYLE -> {
+                    item {
+                        Text("Species / 3D Animal Form (${CharacterSpecies.entries.size - 1} Animals + Human)", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(CharacterSpecies.entries) { sp ->
+                                StudioSelectChip(
+                                    label = sp.displayName,
+                                    selected = char.species == sp,
+                                    accent = if (sp.isAnimal) StudioAccentSecondary else StudioAccentPrimary,
+                                    onClick = { viewModel.setCharacterSpecies(char, sp) },
+                                    modifier = Modifier.testTag("species_chip_${sp.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
                     item {
                         Text("Eye Style", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
                         Spacer(Modifier.height(6.dp))

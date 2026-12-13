@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
@@ -65,6 +66,7 @@ import com.example.model.CharacterProfile
 import com.example.model.FacialExpression
 import com.example.model.PreviewQuality
 import com.example.model.StoryProject
+import com.example.ui.components.CharacterLibraryDialog
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSelectChip
 import com.example.ui.components.StudioSliderRow
@@ -573,6 +575,8 @@ private fun InspectorContent(
     state: StudioUiState,
     viewModel: StudioViewModel
 ) {
+    var showCharacterLibrary by remember { mutableStateOf(false) }
+
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
             items(InspectorTab.entries) { t ->
@@ -599,7 +603,14 @@ private fun InspectorContent(
                         ?: project.characters.firstOrNull()
                     if (selectedChar == null) {
                         item {
-                            Text("No characters in scene. Add one in Characters.", style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
+                            StudioSelectChip(
+                                label = "Add from 100+ Library",
+                                selected = true,
+                                icon = Icons.Filled.Add,
+                                accent = StudioAccentSecondary,
+                                onClick = { showCharacterLibrary = true },
+                                modifier = Modifier.testTag("studio_open_character_library")
+                            )
                         }
                     } else {
                         item {
@@ -609,6 +620,16 @@ private fun InspectorContent(
                                         label = ch.name,
                                         selected = ch.id == selectedChar.id,
                                         onClick = { viewModel.selectCharacter(ch.id) }
+                                    )
+                                }
+                                item {
+                                    StudioSelectChip(
+                                        label = "100+ Library",
+                                        selected = true,
+                                        icon = Icons.Filled.Add,
+                                        accent = StudioAccentSecondary,
+                                        onClick = { showCharacterLibrary = true },
+                                        modifier = Modifier.testTag("studio_open_character_library")
                                     )
                                 }
                             }
@@ -692,5 +713,15 @@ private fun InspectorContent(
                 }
             }
         }
+    }
+
+    if (showCharacterLibrary) {
+        CharacterLibraryDialog(
+            onDismiss = { showCharacterLibrary = false },
+            onSelectEntry = { entry ->
+                viewModel.addCharacterFromCatalog(entry)
+                showCharacterLibrary = false
+            }
+        )
     }
 }

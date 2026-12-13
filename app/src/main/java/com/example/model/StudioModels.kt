@@ -189,7 +189,38 @@ enum class CharacterPresetType(val displayName: String) {
     STUDENT("Student"),
     POLICE("Police"),
     VILLAGER("Villager"),
+    ANIMAL("Animal"),
     CUSTOM("Custom")
+}
+
+enum class CharacterSpecies(val displayName: String, val isAnimal: Boolean = true) {
+    HUMAN("Human", isAnimal = false),
+    DOG("Dog"),
+    CAT("Cat"),
+    LION("Lion"),
+    TIGER("Tiger"),
+    ELEPHANT("Elephant"),
+    HORSE("Horse"),
+    COW("Cow"),
+    SHEEP("Sheep"),
+    GOAT("Goat"),
+    PIG("Pig"),
+    MONKEY("Monkey"),
+    BEAR("Bear"),
+    RABBIT("Rabbit"),
+    DEER("Deer"),
+    FOX("Fox"),
+    WOLF("Wolf"),
+    PANDA("Panda"),
+    GIRAFFE("Giraffe"),
+    ZEBRA("Zebra"),
+    DUCK("Duck"),
+    CHICKEN("Chicken"),
+    EAGLE("Eagle"),
+    PENGUIN("Penguin"),
+    OWL("Owl"),
+    FROG("Frog"),
+    TURTLE("Turtle")
 }
 
 enum class HeadProportionPreset(val displayName: String, val headScale: Float) {
@@ -342,11 +373,18 @@ enum class CharacterVoiceSource(val displayName: String) {
     TTS_OFFLINE("On-Device TTS")
 }
 
+enum class VoiceGender(val displayName: String, val neuralHindiVoiceId: String) {
+    AUTO("Auto", "hi-IN-MadhurNeural"),
+    MALE("Male (Madhur)", "hi-IN-MadhurNeural"),
+    FEMALE("Female (Swara)", "hi-IN-SwaraNeural")
+}
+
 data class CharacterVoiceProfile(
     val source: CharacterVoiceSource = CharacterVoiceSource.TTS_OFFLINE,
     val voiceAssetId: String? = null,
     val ttsVoiceName: String? = null,
     val ttsLanguageTag: String = "en-US",
+    val voiceGender: VoiceGender = VoiceGender.AUTO,
     val ttsPitch: Float = 1.0f,
     val ttsSpeechRate: Float = 1.0f,
     val lastDialogueText: String = ""
@@ -357,6 +395,7 @@ data class CharacterProfile(
     val name: String,
     val alias: String = "",
     val presetType: CharacterPresetType = CharacterPresetType.CUSTOM,
+    val species: CharacterSpecies = CharacterSpecies.HUMAN,
     val x: Float = 0f,
     val y: Float = 0f,
     val z: Float = 0f,
@@ -511,6 +550,14 @@ enum class AudioCategory(val displayName: String) {
     MUSIC("Music")
 }
 
+data class WordTiming(
+    val word: String,
+    val startMs: Long,
+    val endMs: Long,
+    val charStart: Int = 0,
+    val charEnd: Int = 0
+)
+
 data class AudioAsset(
     val id: String = UUID.randomUUID().toString(),
     val fileName: String,
@@ -518,6 +565,7 @@ data class AudioAsset(
     val category: AudioCategory,
     val localFilePath: String,
     val durationSec: Float = 2.5f,
+    val durationMs: Long = 0L, // Exact trimmed audio duration in milliseconds
     val volume: Float = 1.0f,
     val playbackSpeed: Float = 1.0f,
     val startOffsetSec: Float = 0f,
@@ -530,20 +578,28 @@ data class AudioAsset(
     val assignedCharacterId: String? = null,
     val isTtsGenerated: Boolean = false,
     val generatedDialogueText: String? = null,
+    val resolvedVoiceId: String? = null,
     val waveformPeaks: List<Float> = emptyList(),
-    val amplitudeEnvelope: List<Float> = emptyList() // 20 Hz RMS samples for lip-sync
+    val amplitudeEnvelope: List<Float> = emptyList(), // 30 Hz (33ms) RMS samples for tight lip-sync
+    val envelopeFps: Int = 20, // Legacy clips default to 20 Hz; newly analyzed clips store 30 Hz
+    val wordTimings: List<WordTiming> = emptyList()
 ) {
+    val exactDurationSec: Float
+        get() = if (durationMs > 0L) durationMs / 1000f else durationSec
+
     val effectiveDurationSec: Float
         get() {
-            val end = if (trimEndSec > trimStartSec && trimEndSec <= durationSec) trimEndSec else durationSec
-            return ((end - trimStartSec) / playbackSpeed.coerceIn(0.5f, 2f)).coerceAtLeast(0.2f)
+            val baseDur = exactDurationSec
+            val end = if (trimEndSec > trimStartSec && trimEndSec <= baseDur) trimEndSec else baseDur
+            return ((end - trimStartSec) / playbackSpeed.coerceIn(0.5f, 2f)).coerceAtLeast(0.15f)
         }
 }
 
 data class LipSyncSettings(
     val enabled: Boolean = true,
     val sensitivity: Float = 1.35f,
-    val silenceThreshold: Float = 0.08f
+    val silenceThreshold: Float = 0.08f,
+    val pauseBufferSec: Float = 0.25f
 )
 
 enum class SubtitleFontChoice(val displayName: String) {

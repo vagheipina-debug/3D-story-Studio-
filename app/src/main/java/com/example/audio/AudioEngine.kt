@@ -11,17 +11,22 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
+import com.example.model.CharacterPresetType
 import com.example.model.CharacterVoiceProfile
 import com.example.model.LipSyncSettings
 import com.example.model.StoryProject
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
+import com.example.model.VoiceGender
+import com.example.model.WordTiming
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,10 +46,13 @@ import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -54,25 +62,257 @@ data class OfflineTtsVoiceInfo(
     val localeTag: String
 )
 
+data class CapturedWordBoundary(
+    val charStart: Int,
+    val charEnd: Int,
+    val timestampMs: Long
+)
+
 data class DecodedPcmAudio(
     val sampleRate: Int,
     val samples: ShortArray // Mono 16-bit PCM normalized at MIX_SAMPLE_RATE
 ) {
-    val durationSec: Float get() = samples.size.toFloat() / sampleRate.coerceAtLeast(1)
+    val durationMs: Long get() = (samples.size * 1000L) / sampleRate.coerceAtLeast(1)
+    val durationSec: Float get() = durationMs / 1000f
 }
 
 /**
  * Real Android Audio & Lip-Sync Engine:
  * - Decodes user-uploaded MP3/WAV/M4A files via MediaExtractor + MediaCodec (plus direct fast WAV reader)
- * - Computes real waveform peaks and 20 Hz RMS amplitude envelopes for mouth lip-sync approximation
- * - Records user voice directly to WAV via AudioRecord
+ * - Trims leading/trailing silence (< -45 dB) so dialogue starts cleanly at 0.000s with exact millisecond length
+ * - Computes real waveform peaks, 30 Hz (~33 ms) RMS amplitude envelopes, and WordBoundary timestamps
+ * - Enforces native hi-IN male/female voices and safe Hindi rate/pitch prosody limits
  * - Mixes multi-track dialogue, SFX, and background music in real time via AudioTrack and offline for MP4 export
  */
 class AudioStudioEngine(private val context: Context) {
 
     companion object {
         const val MIX_SAMPLE_RATE = 44100
-        const val ENVELOPE_FPS = 20 // 20 amplitude samples per second
+        const val ENVELOPE_FPS = 30 // ~33.3 ms per RMS window for tight Hindi lip-sync
+        const val SILENCE_THRESHOLD_DB = -45.0
+
+        private val WORD_SPLIT_REGEX = Regex("\\S+")
+
+        fun computeExactDurationMs(sampleCount: Int, sampleRate: Int): Long {
+            if (sampleCount <= 0 || sampleRate <= 0) return 0L
+            return ((sampleCount.toDouble() * 1000.0) / sampleRate.toDouble()).roundToLong()
+        }
+
+        /**
+         * Trims leading and trailing silence below [thresholdDb] (default -45 dB) from mono 16-bit PCM
+         * so speech starts at 0.000s and returns (trimmedSamples, leadingTrimmedMs).
+         */
+        fun trimSilencePcm(
+            samples: ShortArray,
+            sampleRate: Int,
+            thresholdDb: Double = SILENCE_THRESHOLD_DB,
+            padMs: Int = 15
+        ): Pair<ShortArray, Long> {
+            if (samples.isEmpty() || sampleRate <= 0) return samples to 0L
+            val linearThreshold = 10.0.pow(thresholdDb / 20.0) // -45 dB ~= 0.005623
+            val hop = (sampleRate / 100).coerceAtLeast(64) // 10 ms analysis frames
+            val frameCount = (samples.size + hop - 1) / hop
+
+            var firstActiveFrame = -1
+            var lastActiveFrame = -1
+
+            for (f in 0 until frameCount) {
+                val start = f * hop
+                val end = min(samples.size, start + hop)
+                var sumSq = 0.0
+                for (i in start until end) {
+                    val norm = samples[i] / 32768.0
+                    sumSq += norm * norm
+                }
+                val rms = sqrt(sumSq / (end - start).coerceAtLeast(1))
+                if (rms >= linearThreshold) {
+                    if (firstActiveFrame == -1) firstActiveFrame = f
+                    lastActiveFrame = f
+                }
+            }
+
+            if (firstActiveFrame == -1 || lastActiveFrame == -1) {
+                // Entire clip is below -45 dB; preserve clip untouched
+                return samples to 0L
+            }
+
+            val padSamples = ((sampleRate * padMs) / 1000).coerceAtLeast(0)
+            val trimStart = (firstActiveFrame * hop - padSamples).coerceAtLeast(0)
+            val trimEnd = min(samples.size, (lastActiveFrame + 1) * hop + padSamples)
+            if (trimEnd <= trimStart) return samples to 0L
+
+            val trimmed = samples.copyOfRange(trimStart, trimEnd)
+            // Apply tiny 6ms edge anti-click ramp
+            val rampSamples = min((sampleRate * 6) / 1000, trimmed.size / 4)
+            for (i in 0 until rampSamples) {
+                val gain = i.toFloat() / rampSamples.coerceAtLeast(1)
+                trimmed[i] = (trimmed[i] * gain).toInt().toShort()
+                val tailIdx = trimmed.lastIndex - i
+                trimmed[tailIdx] = (trimmed[tailIdx] * gain).toInt().toShort()
+            }
+
+            val leadingTrimmedMs = computeExactDurationMs(trimStart, sampleRate)
+            return trimmed to leadingTrimmedMs
+        }
+
+        fun computeAmplitudeEnvelopeStatic(
+            samples: ShortArray,
+            sampleRate: Int,
+            fps: Int = ENVELOPE_FPS
+        ): List<Float> {
+            if (samples.isEmpty()) return emptyList()
+            val window = (sampleRate / fps.coerceAtLeast(1)).coerceAtLeast(1)
+            val frames = (samples.size + window - 1) / window
+            return List(frames) { f ->
+                val start = f * window
+                val end = min(samples.size, start + window)
+                var sumSq = 0.0
+                for (i in start until end) {
+                    val n = samples[i] / 32768.0
+                    sumSq += n * n
+                }
+                val rms = sqrt(sumSq / (end - start).coerceAtLeast(1)).toFloat()
+                (rms * 2.4f).coerceIn(0f, 1f)
+            }
+        }
+
+        /**
+         * Produces deterministic millisecond WordTiming intervals aligned to captured TTS word boundaries
+         * (if emitted by Android TTS) or to actual active speech energy bursts in the 30 Hz RMS envelope.
+         */
+        fun alignWordTimingsToEnvelope(
+            text: String,
+            envelope: List<Float>,
+            envelopeFps: Int,
+            totalDurationMs: Long,
+            capturedRangeEvents: List<CapturedWordBoundary> = emptyList(),
+            leadingTrimmedMs: Long = 0L
+        ): List<WordTiming> {
+            if (text.isBlank() || totalDurationMs <= 0L) return emptyList()
+            val matches = WORD_SPLIT_REGEX.findAll(text).toList()
+            if (matches.isEmpty()) return emptyList()
+
+            // Path 1: Use captured real TTS WordBoundary timestamps when available and valid
+            if (capturedRangeEvents.size >= matches.size / 2 && capturedRangeEvents.size >= 2) {
+                val sorted = capturedRangeEvents.sortedBy { it.charStart }
+                val baseTs = sorted.first().timestampMs
+                val result = mutableListOf<WordTiming>()
+                for (i in sorted.indices) {
+                    val cur = sorted[i]
+                    val startMs = (cur.timestampMs - baseTs - leadingTrimmedMs).coerceIn(0L, totalDurationMs)
+                    val endMs = if (i + 1 < sorted.size) {
+                        (sorted[i + 1].timestampMs - baseTs - leadingTrimmedMs).coerceIn(startMs + 40L, totalDurationMs)
+                    } else {
+                        totalDurationMs
+                    }
+                    val safeStart = cur.charStart.coerceIn(0, text.length)
+                    val safeEnd = cur.charEnd.coerceIn(safeStart, text.length)
+                    val wordStr = text.substring(safeStart, safeEnd).trim().ifEmpty { continue }
+                    result += WordTiming(
+                        word = wordStr,
+                        startMs = startMs,
+                        endMs = endMs.coerceAtLeast(startMs + 40L),
+                        charStart = safeStart,
+                        charEnd = safeEnd
+                    )
+                }
+                if (result.isNotEmpty()) return result
+            }
+
+            // Path 2: Align words proportionally to actual active speech energy in the RMS envelope
+            val weights = matches.map { m ->
+                // Devanagari + Latin character speech weight (exclude pure punctuation)
+                val core = m.value.count { it.isLetterOrDigit() || it in '\u0900'..'\u097F' }
+                core.coerceAtLeast(1).toDouble()
+            }
+            val totalWeight = weights.sum().coerceAtLeast(1.0)
+
+            // Build cumulative active energy curve over the RMS envelope so words land on speech bursts
+            val fps = envelopeFps.coerceAtLeast(1)
+            val cumulative = DoubleArray(envelope.size + 1)
+            if (envelope.isNotEmpty()) {
+                for (i in envelope.indices) {
+                    val energy = if (envelope[i] >= 0.06f) envelope[i].toDouble() + 0.15 else 0.02
+                    cumulative[i + 1] = cumulative[i] + energy
+                }
+            }
+            val totalEnergy = cumulative.lastOrNull() ?: 0.0
+
+            fun energyFractionToMs(frac: Double): Long {
+                if (envelope.isEmpty() || totalEnergy <= 0.001) {
+                    return (frac * totalDurationMs).roundToLong().coerceIn(0L, totalDurationMs)
+                }
+                val target = frac.coerceIn(0.0, 1.0) * totalEnergy
+                var lo = 0
+                var hi = envelope.size
+                while (lo < hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (cumulative[mid] < target) lo = mid + 1 else hi = mid
+                }
+                val frameIdx = lo.coerceIn(0, envelope.size)
+                return ((frameIdx.toDouble() * 1000.0) / fps.toDouble()).roundToLong().coerceIn(0L, totalDurationMs)
+            }
+
+            val out = ArrayList<WordTiming>(matches.size)
+            var accWeight = 0.0
+            for (i in matches.indices) {
+                val m = matches[i]
+                val startFrac = accWeight / totalWeight
+                accWeight += weights[i]
+                val endFrac = accWeight / totalWeight
+                val sMs = energyFractionToMs(startFrac)
+                val eMs = energyFractionToMs(endFrac).coerceAtLeast((sMs + 50L).coerceAtMost(totalDurationMs))
+                out += WordTiming(
+                    word = m.value,
+                    startMs = sMs,
+                    endMs = eMs,
+                    charStart = m.range.first,
+                    charEnd = m.range.last + 1
+                )
+            }
+            return out
+        }
+
+        /**
+         * Evaluates tight mouth-open value (0..1) from 30 Hz RMS amplitude envelope combined
+         * with WordBoundary intervals so jaw opens cleanly during active Hindi words and closes on pauses.
+         */
+        fun evaluateMouthOpenForAsset(
+            asset: AudioAsset,
+            localTimeSec: Float,
+            settings: LipSyncSettings
+        ): Float {
+            if (!settings.enabled || asset.muted) return 0f
+            val env = asset.amplitudeEnvelope
+            if (env.isEmpty()) return 0f
+            val fps = asset.envelopeFps.coerceAtLeast(10)
+            val exactF = localTimeSec * fps
+            val idx0 = exactF.toInt().coerceIn(0, env.lastIndex)
+            val idx1 = (idx0 + 1).coerceIn(0, env.lastIndex)
+            val frac = (exactF - idx0).coerceIn(0f, 1f)
+            val rawAmp = env[idx0] * (1f - frac) + env[idx1] * frac
+
+            if (rawAmp < settings.silenceThreshold) return 0f
+            val normalized = ((rawAmp - settings.silenceThreshold) / (1f - settings.silenceThreshold).coerceAtLeast(0.1f))
+            var mouth = (normalized * settings.sensitivity).coerceIn(0f, 1f)
+
+            // Combine with WordBoundary interval gating when word timings are present
+            if (asset.wordTimings.isNotEmpty()) {
+                val localMs = (localTimeSec * 1000f).roundToLong()
+                val inWord = asset.wordTimings.any { localMs in (it.startMs - 25L)..(it.endMs + 25L) }
+                if (!inWord) {
+                    mouth *= 0.25f
+                }
+            }
+            return mouth.coerceIn(0f, 1f)
+        }
+
+        fun findActiveWordTiming(asset: AudioAsset, localTimeSec: Float): WordTiming? {
+            if (asset.wordTimings.isEmpty()) return null
+            val localMs = (localTimeSec * 1000f).roundToLong()
+            return asset.wordTimings.firstOrNull { localMs in it.startMs..it.endMs }
+                ?: asset.wordTimings.lastOrNull { it.startMs <= localMs }
+        }
     }
 
     private val audioDir: File by lazy {
@@ -93,6 +333,8 @@ class AudioStudioEngine(private val context: Context) {
     @Volatile
     private var ttsEngine: TextToSpeech? = null
     private val pendingUtterances = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val utteranceWordRanges = ConcurrentHashMap<String, CopyOnWriteArrayList<CapturedWordBoundary>>()
+    private val utteranceStartNano = ConcurrentHashMap<String, Long>()
 
     fun getAudioDirectory(): File = audioDir
 
@@ -229,24 +471,61 @@ class AudioStudioEngine(private val context: Context) {
         category: AudioCategory,
         assignedCharacterId: String? = null,
         isTtsGenerated: Boolean = false,
-        generatedDialogueText: String? = null
+        generatedDialogueText: String? = null,
+        resolvedVoiceId: String? = null,
+        trimSilenceForVoice: Boolean = false,
+        capturedWordBoundaries: List<CapturedWordBoundary> = emptyList()
     ): AudioAsset = withContext(Dispatchers.IO) {
-        val decoded = decodeFileToPcm(file)
+        val rawDecoded = decodeFileToPcm(file)
+        var leadingTrimmedMs = 0L
+        val decoded = if (trimSilenceForVoice && rawDecoded.samples.isNotEmpty()) {
+            val (trimmedSamples, trimmedLeadMs) = trimSilencePcm(
+                samples = rawDecoded.samples,
+                sampleRate = rawDecoded.sampleRate,
+                thresholdDb = SILENCE_THRESHOLD_DB
+            )
+            leadingTrimmedMs = trimmedLeadMs
+            if (trimmedSamples.size != rawDecoded.samples.size && file.name.lowercase().endsWith(".wav")) {
+                writeWavFile(file, trimmedSamples, rawDecoded.sampleRate)
+            }
+            DecodedPcmAudio(rawDecoded.sampleRate, trimmedSamples)
+        } else {
+            rawDecoded
+        }
+
         pcmCache[file.absolutePath] = decoded
+        val exactMs = decoded.durationMs.coerceAtLeast(150L)
         val peaks = computeWaveformPeaks(decoded.samples, 64)
-        val envelope = computeAmplitudeEnvelope(decoded.samples, decoded.sampleRate, ENVELOPE_FPS)
+        val envelope = computeAmplitudeEnvelopeStatic(decoded.samples, decoded.sampleRate, ENVELOPE_FPS)
+        val wordTimings = if (!generatedDialogueText.isNullOrBlank()) {
+            alignWordTimingsToEnvelope(
+                text = generatedDialogueText,
+                envelope = envelope,
+                envelopeFps = ENVELOPE_FPS,
+                totalDurationMs = exactMs,
+                capturedRangeEvents = capturedWordBoundaries,
+                leadingTrimmedMs = leadingTrimmedMs
+            )
+        } else {
+            emptyList()
+        }
+
         AudioAsset(
             fileName = fileName,
             displayName = displayName,
             category = category,
             localFilePath = file.absolutePath,
-            durationSec = decoded.durationSec.coerceAtLeast(0.25f),
+            durationSec = exactMs / 1000f,
+            durationMs = exactMs,
             volume = if (category == AudioCategory.MUSIC) 0.45f else 1.0f,
             assignedCharacterId = assignedCharacterId,
             isTtsGenerated = isTtsGenerated,
             generatedDialogueText = generatedDialogueText,
+            resolvedVoiceId = resolvedVoiceId,
             waveformPeaks = peaks,
-            amplitudeEnvelope = envelope
+            amplitudeEnvelope = envelope,
+            envelopeFps = ENVELOPE_FPS,
+            wordTimings = wordTimings
         )
     }
 
@@ -269,14 +548,29 @@ class AudioStudioEngine(private val context: Context) {
             return null
         }
         created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) = Unit
+            override fun onStart(utteranceId: String?) {
+                if (utteranceId != null) {
+                    utteranceStartNano[utteranceId] = System.nanoTime()
+                }
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                if (utteranceId != null) {
+                    val startNs = utteranceStartNano[utteranceId] ?: System.nanoTime()
+                    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                    utteranceWordRanges[utteranceId]?.add(CapturedWordBoundary(start, end, elapsedMs))
+                }
+            }
+
             override fun onDone(utteranceId: String?) {
                 if (utteranceId != null) pendingUtterances.remove(utteranceId)?.complete(true)
             }
+
             @Deprecated("Deprecated in Android API")
             override fun onError(utteranceId: String?) {
                 if (utteranceId != null) pendingUtterances.remove(utteranceId)?.complete(false)
             }
+
             override fun onError(utteranceId: String?, errorCode: Int) {
                 if (utteranceId != null) pendingUtterances.remove(utteranceId)?.complete(false)
             }
@@ -332,75 +626,132 @@ class AudioStudioEngine(private val context: Context) {
     )
 
     /**
-     * Synthesizes dialogue text into a local WAV file using Android's built-in offline TextToSpeech,
-     * then analyzes it through the standard AudioStudioEngine pipeline so waveform peaks, lip-sync
-     * amplitude envelopes, timeline mixing, and MP4 export work identically to uploaded audio.
+     * Synthesizes dialogue text into a silence-trimmed local WAV file using Android's built-in offline TextToSpeech:
+     * - Strips bracketed stage/camera directions ([...]) and applies Unicode NFC normalization
+     * - Forces native hi-IN male/female voices for Hindi (never routes Hindi text to en-US or en-IN)
+     * - Automatically transliterates Romanized Hinglish to Devanagari when Hindi language mode is active
+     * - Keeps Hindi pitch & speech rate inside safe prosody bounds (default 1.0x / +0Hz / +0%)
+     * - Trims leading/trailing silence (< -45 dB) so speech starts at 0.000s with exact millisecond duration
+     * - Captures WordBoundary timestamps & 30 Hz (~33 ms) RMS amplitude envelope for tight lip-sync
      */
     suspend fun synthesizeTtsToAsset(
         dialogueText: String,
         characterName: String,
         characterId: String?,
-        voiceProfile: CharacterVoiceProfile
+        voiceProfile: CharacterVoiceProfile,
+        activeProjectLangCode: String? = null,
+        characterPresetType: CharacterPresetType? = null,
+        preferredFileName: String? = null
     ): Result<AudioAsset> = withContext(Dispatchers.IO) {
-        val cleanText = dialogueText.trim()
-        if (cleanText.isEmpty()) {
+        val processed = HindiTextProcessor.preprocessForTts(
+            rawText = dialogueText,
+            voiceLanguageTag = voiceProfile.ttsLanguageTag,
+            activeProjectLangCode = activeProjectLangCode
+        )
+        if (processed.spokenText.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Enter dialogue text before generating speech."))
         }
+        val effectiveGender = HindiTextProcessor.resolveEffectiveGender(
+            explicitGender = voiceProfile.voiceGender,
+            presetType = characterPresetType
+        )
+
         ttsMutex.withLock {
             runCatching {
                 val tts = ensureTtsReady()
                     ?: error("Built-in Android Text-to-Speech engine is unavailable on this device. Install an offline TTS voice in Android Settings or upload an MP3/WAV file.")
 
-                val targetLocale = Locale.forLanguageTag(voiceProfile.ttsLanguageTag.ifBlank { "en-US" })
-                val chosenVoice = if (!voiceProfile.ttsVoiceName.isNullOrBlank()) {
-                    runCatching {
-                        tts.voices?.firstOrNull {
-                            it.name == voiceProfile.ttsVoiceName && !it.isNetworkConnectionRequired
-                        }
-                    }.getOrNull()
-                } else null
+                val targetLocale = Locale.forLanguageTag(processed.resolvedLanguageTag)
+                val allOfflineVoices = runCatching {
+                    tts.voices?.filter { !it.isNetworkConnectionRequired && it.locale != null }.orEmpty()
+                }.getOrDefault(emptyList())
 
-                if (chosenVoice != null) {
-                    tts.voice = chosenVoice
-                } else {
-                    val langRes = tts.setLanguage(targetLocale)
-                    if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        tts.setLanguage(Locale.US)
+                val resolvedVoiceTag: String
+                if (processed.isHindi) {
+                    // STRICT NATIVE HINDI RULE: Only allow hi-IN voices; NEVER fall back to en-IN or en-US.
+                    val nativeHindiVoices = allOfflineVoices.filter { v ->
+                        v.locale.language.equals("hi", ignoreCase = true)
                     }
-                }
+                    val chosenHindiVoice = selectNativeHindiVoice(
+                        hindiVoices = nativeHindiVoices,
+                        preferredVoiceName = voiceProfile.ttsVoiceName,
+                        gender = effectiveGender
+                    )
+                    if (chosenHindiVoice != null) {
+                        tts.voice = chosenHindiVoice
+                        resolvedVoiceTag = "${HindiTextProcessor.neuralHindiVoiceLabel(effectiveGender)} (${chosenHindiVoice.name})"
+                    } else {
+                        val langRes = tts.setLanguage(targetLocale)
+                        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            error(
+                                "Native Hindi (hi-IN) offline TTS voice data is not installed on this device. " +
+                                    "Please install Hindi (India) voice data in Android Settings → Text-to-Speech, or upload a Hindi MP3/WAV recording."
+                            )
+                        }
+                        resolvedVoiceTag = HindiTextProcessor.neuralHindiVoiceLabel(effectiveGender)
+                    }
 
-                tts.setPitch(voiceProfile.ttsPitch.coerceIn(0.5f, 1.8f))
-                tts.setSpeechRate(voiceProfile.ttsSpeechRate.coerceIn(0.5f, 1.8f))
+                    // Safe Hindi rate & pitch defaults: default 1.0x (+0% / +0Hz), clamped to ±12% pitch / ±10% rate
+                    tts.setPitch(HindiTextProcessor.safeHindiPitch(voiceProfile.ttsPitch))
+                    tts.setSpeechRate(HindiTextProcessor.safeHindiSpeechRate(voiceProfile.ttsSpeechRate))
+                } else {
+                    val chosenVoice = if (!voiceProfile.ttsVoiceName.isNullOrBlank()) {
+                        allOfflineVoices.firstOrNull { it.name == voiceProfile.ttsVoiceName }
+                    } else null
+
+                    if (chosenVoice != null) {
+                        tts.voice = chosenVoice
+                        resolvedVoiceTag = chosenVoice.name
+                    } else {
+                        val langRes = tts.setLanguage(targetLocale)
+                        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            tts.setLanguage(Locale.US)
+                        }
+                        resolvedVoiceTag = processed.resolvedLanguageTag
+                    }
+                    tts.setPitch(voiceProfile.ttsPitch.coerceIn(0.65f, 1.55f))
+                    tts.setSpeechRate(voiceProfile.ttsSpeechRate.coerceIn(0.70f, 1.45f))
+                }
 
                 val safeChar = characterName
                     .lowercase()
                     .replace(Regex("[^a-z0-9]+"), "_")
                     .trim('_')
                     .ifBlank { "voice" }
-                val shortStamp = (System.currentTimeMillis() % 100000L).toString()
-                val fileName = "${safeChar}_tts_${shortStamp}.wav"
+                val fileName = preferredFileName?.takeIf { it.isNotBlank() }
+                    ?: "${safeChar}_tts_${System.currentTimeMillis() % 100000L}.wav"
                 val outFile = File(audioDir, fileName)
                 val utteranceId = "tts_${UUID.randomUUID()}"
                 val doneDeferred = CompletableDeferred<Boolean>()
+                val rangeList = CopyOnWriteArrayList<CapturedWordBoundary>()
                 pendingUtterances[utteranceId] = doneDeferred
+                utteranceWordRanges[utteranceId] = rangeList
+                utteranceStartNano[utteranceId] = System.nanoTime()
 
                 val params = Bundle().apply {
                     putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
                 }
-                val queueStatus = tts.synthesizeToFile(cleanText, params, outFile, utteranceId)
+                val queueStatus = tts.synthesizeToFile(processed.spokenText, params, outFile, utteranceId)
                 if (queueStatus != TextToSpeech.SUCCESS) {
                     pendingUtterances.remove(utteranceId)
-                    error("Offline TTS could not queue speech synthesis. Try English (US) or upload an MP3/WAV file.")
+                    utteranceWordRanges.remove(utteranceId)
+                    utteranceStartNano.remove(utteranceId)
+                    error("Offline TTS could not queue speech synthesis. Verify the voice pack is installed or upload an MP3/WAV file.")
                 }
 
-                val finished = withTimeoutOrNull(18_000L) { doneDeferred.await() }
+                val finished = withTimeoutOrNull(20_000L) { doneDeferred.await() }
                 pendingUtterances.remove(utteranceId)
+                val capturedRanges = utteranceWordRanges.remove(utteranceId)?.toList().orEmpty()
+                utteranceStartNano.remove(utteranceId)
+
                 if (finished != true || !outFile.exists() || outFile.length() <= 44L) {
                     runCatching { if (outFile.exists()) outFile.delete() }
-                    error("Offline TTS synthesis failed or produced empty audio. Ensure an offline TTS voice is installed on your device.")
+                    error("Offline TTS synthesis failed or produced empty audio. Ensure the offline voice pack is installed on your device.")
                 }
 
-                val snippet = cleanText.take(28).let { if (cleanText.length > 28) "$it…" else it }
+                val snippet = processed.displaySubtitleText.take(28).let {
+                    if (processed.displaySubtitleText.length > 28) "$it…" else it
+                }
                 analyzeLocalAudioFile(
                     file = outFile,
                     fileName = fileName,
@@ -408,15 +759,39 @@ class AudioStudioEngine(private val context: Context) {
                     category = AudioCategory.VOICE,
                     assignedCharacterId = characterId,
                     isTtsGenerated = true,
-                    generatedDialogueText = cleanText
+                    generatedDialogueText = processed.displaySubtitleText,
+                    resolvedVoiceId = resolvedVoiceTag,
+                    trimSilenceForVoice = true,
+                    capturedWordBoundaries = capturedRanges
                 )
             }
         }
     }
 
+    private fun selectNativeHindiVoice(
+        hindiVoices: List<Voice>,
+        preferredVoiceName: String?,
+        gender: VoiceGender
+    ): Voice? {
+        if (hindiVoices.isEmpty()) return null
+        // Honor user-selected voice ONLY if it is genuinely hi-IN
+        if (!preferredVoiceName.isNullOrBlank()) {
+            hindiVoices.firstOrNull { it.name == preferredVoiceName }?.let { return it }
+        }
+        val femaleHints = listOf("swara", "female", "-hia-", "-hic-", "-hif-", "wavenet-a", "wavenet-d")
+        val maleHints = listOf("madhur", "male", "-hid-", "-hie-", "wavenet-b", "wavenet-c")
+        val targetHints = if (gender == VoiceGender.FEMALE) femaleHints else maleHints
+        return hindiVoices.firstOrNull { v ->
+            val lower = v.name.lowercase()
+            targetHints.any { hint -> lower.contains(hint) }
+        } ?: hindiVoices.sortedByDescending { it.quality }.firstOrNull()
+    }
+
     fun releaseTts() {
         pendingUtterances.values.forEach { it.complete(false) }
         pendingUtterances.clear()
+        utteranceWordRanges.clear()
+        utteranceStartNano.clear()
         runCatching {
             ttsEngine?.stop()
             ttsEngine?.shutdown()
@@ -431,26 +806,40 @@ class AudioStudioEngine(private val context: Context) {
     ): Float {
         val settings: LipSyncSettings = project.lipSyncSettings
         if (!settings.enabled) return 0f
-        val activeDialogue = project.timelineEvents.firstOrNull { ev ->
+
+        // Strict active-speaker check: only the speaker whose dialogue clip is active moves their mouth
+        val activeDialogue = project.timelineEvents.lastOrNull { ev ->
             ev.trackType == TrackType.DIALOGUE &&
-                ev.characterName.equals(characterName, ignoreCase = true) &&
                 currentTimeSec >= ev.startTimeSec &&
                 currentTimeSec <= ev.endTimeSec
         } ?: return 0f
+
+        if (!activeDialogue.characterName.equals(characterName, ignoreCase = true)) {
+            return 0f
+        }
 
         val asset = project.audioAssets.firstOrNull {
             it.fileName.equals(activeDialogue.audioFileName, ignoreCase = true)
         } ?: return 0f
 
-        if (asset.muted) return 0f
         val localTime = (currentTimeSec - activeDialogue.startTimeSec) * asset.playbackSpeed + asset.trimStartSec
-        val env = asset.amplitudeEnvelope
-        if (env.isEmpty()) return 0f
-        val idx = (localTime * ENVELOPE_FPS).toInt().coerceIn(0, env.lastIndex)
-        val rawAmp = env[idx]
-        if (rawAmp < settings.silenceThreshold) return 0f
-        val normalized = ((rawAmp - settings.silenceThreshold) / (1f - settings.silenceThreshold).coerceAtLeast(0.1f))
-        return (normalized * settings.sensitivity).coerceIn(0f, 1f)
+        return evaluateMouthOpenForAsset(asset, localTime, settings)
+    }
+
+    fun getActiveWordTiming(
+        project: StoryProject,
+        currentTimeSec: Float
+    ): WordTiming? {
+        val activeDialogue = project.timelineEvents.lastOrNull { ev ->
+            ev.trackType == TrackType.DIALOGUE &&
+                currentTimeSec >= ev.startTimeSec &&
+                currentTimeSec <= ev.endTimeSec
+        } ?: return null
+        val asset = project.audioAssets.firstOrNull {
+            it.fileName.equals(activeDialogue.audioFileName, ignoreCase = true)
+        } ?: return null
+        val localTime = (currentTimeSec - activeDialogue.startTimeSec) * asset.playbackSpeed + asset.trimStartSec
+        return findActiveWordTiming(asset, localTime)
     }
 
     /**

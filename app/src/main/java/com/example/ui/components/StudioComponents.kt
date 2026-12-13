@@ -59,6 +59,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -507,6 +509,25 @@ fun StudioViewport3D(
                     SubtitleAlignment.CENTER -> TextAlign.Center
                     SubtitleAlignment.RIGHT -> TextAlign.End
                 }
+                val currentFrame = frame
+                val rawSub = currentFrame?.activeSubtitle.orEmpty()
+                val baseTextColor = parseHexColor(subtitleStyle.textColorHex, Color.White)
+                val wStart = currentFrame?.activeWordStart ?: -1
+                val wEnd = currentFrame?.activeWordEnd ?: -1
+                val styledSubtitle = buildAnnotatedString {
+                    append(rawSub)
+                    if (wStart in rawSub.indices && wEnd in (wStart + 1)..rawSub.length) {
+                        addStyle(
+                            style = SpanStyle(
+                                color = Color(0xFFFFD166),
+                                background = Color(0x44FFD166),
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            start = wStart,
+                            end = wEnd
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -517,11 +538,11 @@ fun StudioViewport3D(
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = frame!!.activeSubtitle!!,
+                        text = styledSubtitle,
                         fontFamily = fontFam,
                         fontSize = subtitleStyle.fontSizeSp.coerceIn(12f, 28f).sp,
                         fontWeight = FontWeight.Bold,
-                        color = parseHexColor(subtitleStyle.textColorHex, Color.White),
+                        color = baseTextColor,
                         textAlign = textAlign,
                         lineHeight = (subtitleStyle.fontSizeSp * subtitleStyle.lineSpacing).sp,
                         modifier = Modifier.fillMaxWidth()

@@ -1,5 +1,6 @@
 package com.example.script
 
+import com.example.audio.HindiTextProcessor
 import com.example.model.AnimationState
 import com.example.model.AudioAsset
 import com.example.model.CameraMovement
@@ -13,6 +14,7 @@ import com.example.model.ScriptDiagnostic
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.model.TransitionType
+import kotlin.math.abs
 
 sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
     data class SceneCmd(
@@ -107,10 +109,13 @@ object ScriptEngine {
         "SFX", "MUSIC", "SUBTITLE", "WAIT", "TRANSITION"
     )
 
+    const val DEFAULT_PAUSE_BUFFER_SEC = 0.25f
+
     fun compile(
         scriptText: String,
         characters: List<CharacterProfile>,
-        audioAssets: List<AudioAsset>
+        audioAssets: List<AudioAsset>,
+        pauseBufferSec: Float = DEFAULT_PAUSE_BUFFER_SEC
     ): ScriptCompilationResult {
         val diagnostics = mutableListOf<ScriptDiagnostic>()
         val statements = mutableListOf<ScriptStatement>()
@@ -356,7 +361,13 @@ object ScriptEngine {
         }
 
         // Semantic validation & deterministic timeline compilation
-        val events = compileStatements(statements, characters, audioAssets, diagnostics)
+        val events = compileStatements(
+            statements = statements,
+            characters = characters,
+            audioAssets = audioAssets,
+            diagnostics = diagnostics,
+            pauseBufferSec = pauseBufferSec.coerceIn(0f, 1.5f)
+        )
         return ScriptCompilationResult(
             statements = statements,
             events = events,
@@ -368,7 +379,8 @@ object ScriptEngine {
         statements: List<ScriptStatement>,
         characters: List<CharacterProfile>,
         audioAssets: List<AudioAsset>,
-        diagnostics: MutableList<ScriptDiagnostic>
+        diagnostics: MutableList<ScriptDiagnostic>,
+        pauseBufferSec: Float
     ): List<TimelineEvent> {
         val events = mutableListOf<TimelineEvent>()
         var cursorSec = 0f
@@ -556,12 +568,26 @@ object ScriptEngine {
                         }
                     }
 
-                    val defaultDuration = when {
-                        stmt.durationSec != null -> stmt.durationSec
+                    // Audio-driven zero-drift timing: when an audio take is resolved, lock strictly to its
+                    // exact trimmed millisecond duration instead of word-count estimates or generic timers.
+                    val takeDuration = when {
                         resolvedAudio != null -> resolvedAudio.effectiveDurationSec
+                        stmt.durationSec != null -> stmt.durationSec
                         stmt.dialogueText != null -> (1.6f + stmt.dialogueText.length * 0.055f).coerceIn(1.8f, 6.5f)
                         stmt.posX != null || stmt.posZ != null -> 1.8f
                         else -> 1.2f
+                    }
+                    val hasSpeechTake = resolvedAudio != null || !stmt.dialogueText.isNullOrBlank()
+                    val stepPause = if (hasSpeechTake) pauseBufferSec else 0f
+
+                    // Lock preceding camera cut at this take's start timestamp directly to the exact
+                    // trimmed audio duration + pause buffer so camera cuts never drift from speech.
+                    if (hasSpeechTake && lastCamIdx != null) {
+                        val camEv = events[lastCamIdx]
+                        if (abs(camEv.startTimeSec - start) <= 0.05f) {
+                            val lockedCamDur = takeDuration + stepPause
+                            events[lastCamIdx] = camEv.copy(durationSec = lockedCamDur)
+                        }
                     }
 
                     events.add(
@@ -570,7 +596,7 @@ object ScriptEngine {
                             trackType = TrackType.CHARACTER,
                             label = "${character.name}: ${(animation ?: character.defaultAnimation).displayName}",
                             startTimeSec = start,
-                            durationSec = defaultDuration,
+                            durationSec = takeDuration,
                             characterName = character.name,
                             animation = animation ?: character.defaultAnimation,
                             expression = expression,
@@ -588,7 +614,7 @@ object ScriptEngine {
                                 trackType = TrackType.DIALOGUE,
                                 label = "${character.name} · ${resolvedAudio?.fileName ?: stmt.audioFileName}",
                                 startTimeSec = start,
-                                durationSec = resolvedAudio?.effectiveDurationSec ?: defaultDuration,
+                                durationSec = takeDuration,
                                 characterName = character.name,
                                 audioFileName = resolvedAudio?.fileName ?: stmt.audioFileName,
                                 volume = resolvedAudio?.volume ?: 1f,
@@ -598,26 +624,29 @@ object ScriptEngine {
                     }
 
                     if (!stmt.dialogueText.isNullOrBlank()) {
+                        val cleanSubtitle = HindiTextProcessor.normalizeUnicodeNfc(
+                            HindiTextProcessor.stripStageDirections(stmt.dialogueText)
+                        ).ifBlank { HindiTextProcessor.normalizeUnicodeNfc(stmt.dialogueText) }
                         events.add(
                             TimelineEvent(
                                 id = nextId("sub"),
                                 trackType = TrackType.SUBTITLE,
-                                label = "${character.name}: ${stmt.dialogueText}",
+                                label = "${character.name}: $cleanSubtitle",
                                 startTimeSec = start,
-                                durationSec = defaultDuration,
+                                durationSec = takeDuration,
                                 characterName = character.name,
-                                subtitleText = stmt.dialogueText,
+                                subtitleText = cleanSubtitle,
                                 sourceLine = stmt.line
                             )
                         )
                     }
 
-                    // Advance cursor sequentially for dialogue, explicit durations, or walk movements
+                    // Advance cursor sequentially by exact audio duration + configurable pause buffer
                     val shouldAdvance = stmt.dialogueText != null ||
                         stmt.audioFileName != null ||
                         stmt.durationSec != null
                     if (shouldAdvance && stmt.startSec == null) {
-                        cursorSec = start + defaultDuration + 0.18f
+                        cursorSec = start + takeDuration + stepPause
                     }
                 }
 
