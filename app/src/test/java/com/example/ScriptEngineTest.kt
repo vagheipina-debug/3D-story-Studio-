@@ -20,6 +20,7 @@ import com.example.model.StoryProject
 import com.example.model.StyleRenderConfig
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
+import com.example.script.ScriptAutoDirector
 import com.example.script.ScriptEngine
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -236,5 +237,90 @@ class ScriptEngineTest {
         assertFalse("Voice script should compile with zero errors: ${compiled.diagnostics}", compiled.hasErrors)
         assertTrue(compiled.events.any { it.trackType == TrackType.DIALOGUE && it.audioFileName == "sheru_custom.mp3" })
         assertTrue(compiled.events.any { it.trackType == TrackType.DIALOGUE && it.audioFileName == "tts_raju_demo.wav" })
+    }
+
+    @Test
+    fun oneMinuteScreenplayWithNaturalCameraDirectionsCompilesCleanly() {
+        val base = SampleProjectFactory.createTownSquareShowdown(demoAudio)
+        val oneMinuteScript = """
+            [SCENE: Town Square, Sunset]
+            [CAM: Wide Establishing Shot, Slow Pan, duration=4.0s]
+            [SHERU, talk]: "Raju, tell me the truth. Did you actually finish our presentation for tomorrow?"
+
+            [CAM: Medium Shot, Slow Push-In, target=RAJU, duration=4.0s]
+            [RAJU, talk]: "Relax, Sheru! I have everything saved right here on my laptop."
+
+            [CAM: Close-Up, Static, target=SHERU, duration=4.0s]
+            [SHERU, talk]: "Okay, good. Let me see the charts before we head home."
+
+            [CAM: Medium Shot, Slow Pan, target=RAJU, duration=4.0s]
+            [RAJU, talk]: "Wait a second... why is the battery icon blinking red?"
+
+            [CAM: Close-Up, Quick Push-In, target=SHERU, duration=4.0s]
+            [SHERU, talk]: "Please tell me you plugged the charger in before we left the library."
+
+            [CAM: Medium Shot, Static, target=RAJU, duration=4.0s]
+            [RAJU, talk]: "I might have left the charger sitting next to the coffee machine."
+
+            [CAM: Two-Shot, Slow Pull-Back, duration=4.0s]
+            [SHERU, talk]: "You are joking. The library closed ten minutes ago!"
+
+            [CAM: Close-Up, Slow Push-In, target=RAJU, duration=4.0s]
+            [RAJU, talk]: "Do not panic! I still have four percent battery left. Hurry up!"
+
+            [CAM: Medium Shot, Static, target=SHERU, duration=4.0s]
+            [SHERU, talk]: "Open the cloud folder and hit sync right now before it dies!"
+
+            [CAM: Close-Up, Static, target=RAJU, duration=4.0s]
+            [RAJU, talk]: "Clicking upload... come on, Wi-Fi, do not fail me today."
+
+            [CAM: Over-the-Shoulder, Slow Push-In, target=SHERU, duration=4.0s]
+            [SHERU, talk]: "It is stuck at ninety-nine percent! Why is it freezing?"
+
+            [CAM: Close-Up, Static, target=RAJU, duration=4.0s]
+            [RAJU, talk]: "And... uploaded! One second before the screen went completely black."
+
+            [CAM: Medium Shot, Slow Pull-Back, target=SHERU, duration=4.0s]
+            [SHERU, talk]: "I cannot believe that actually worked. You owe me a samosa for this stress."
+
+            [CAM: Medium Shot, Static, target=RAJU, duration=4.0s]
+            [RAJU, talk]: "Deal. Let us go grab two before the stall closes for the night."
+
+            [CAM: Wide Shot, Slow Pull-Back, duration=4.0s]
+            [SHERU, talk]: "Finally, a good idea. Come on, let us go!"
+        """.trimIndent()
+
+        val result = ScriptEngine.compile(oneMinuteScript, base.characters, base.audioAssets)
+        assertFalse("1-minute script must have zero errors: ${result.diagnostics}", result.hasErrors)
+        assertEquals("1-minute script should have zero warnings: ${result.diagnostics}", 0, result.warningCount)
+        assertEquals(15, result.events.count { it.trackType == TrackType.SUBTITLE })
+        assertEquals(15, result.events.count { it.trackType == TrackType.CAMERA })
+        val totalSec = result.events.maxOf { it.endTimeSec }
+        assertTrue("Expected roughly 1-minute timeline, got ${totalSec}s", totalSec >= 55f)
+    }
+
+    @Test
+    fun autoDirectorBuildsMultiSceneZeroErrorScriptFromPlainDialogue() {
+        val base = SampleProjectFactory.createTownSquareShowdown(demoAudio)
+        val plainStory = """
+            SHERU: Raju, did you finish our presentation charts on your laptop?
+            RAJU: Relax! Wait a second... why is the battery icon blinking red?
+            SHERU: Please tell me you plugged it in before we left the library!
+            RAJU: I might have left the charger next to the coffee machine in the shop.
+            SHERU: You are joking! Let us hurry before the street gets dark at night.
+            RAJU: And... uploaded! That actually worked!
+            SHERU: Deal, let us grab two samosas from the stall before it closes!
+        """.trimIndent()
+
+        val directed = ScriptAutoDirector.autoDirect(plainStory, base.characters)
+        assertEquals(7, directed.dialogueLineCount)
+        assertTrue("Expected multiple auto-generated scenes, got ${directed.sceneCount}", directed.sceneCount >= 2)
+        assertTrue(directed.directedScript.contains("[TRANSITION: Fade"))
+
+        val compiled = ScriptEngine.compile(directed.directedScript, base.characters, base.audioAssets)
+        assertFalse("Auto-directed script must compile with zero errors: ${compiled.diagnostics}", compiled.hasErrors)
+        assertEquals("Auto-directed script must compile with zero warnings: ${compiled.diagnostics}", 0, compiled.warningCount)
+        val sceneEvents = compiled.events.filter { it.trackType == TrackType.SCENE }
+        assertTrue("Expected >= 2 distinct timeline scenes", sceneEvents.map { it.environment }.distinct().size >= 2)
     }
 }

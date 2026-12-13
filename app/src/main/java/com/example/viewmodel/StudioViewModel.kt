@@ -51,7 +51,9 @@ import com.example.model.SubtitleStyle
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.model.VideoQualityTier
+import com.example.script.ScriptAutoDirector
 import com.example.script.ScriptEngine
+import com.example.script.ScriptStatement
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,6 +128,7 @@ data class StudioUiState(
     val recordingMicLevel: Float = 0f,
     val availableTtsVoices: List<OfflineTtsVoiceInfo> = emptyList(),
     val isGeneratingTts: Boolean = false,
+    val scriptTtsProgressText: String? = null,
     val lastGeneratedVoiceAssetId: String? = null,
     val isExporting: Boolean = false,
     val exportProgress: ExportProgress? = null,
@@ -847,6 +850,158 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             else -> "Timeline compiled cleanly (${result.events.size} clips)"
         }
         showToast(msg)
+    }
+
+    /**
+     * Automatically converts plain dialogue or a single-scene script into a full multi-scene
+     * Story Studio script with environment switches, lighting, transitions, cameras, and poses,
+     * then compiles directly to the timeline (supports Undo).
+     */
+    fun autoDirectCurrentScript() {
+        val project = _uiState.value.activeProject ?: return
+        if (project.scriptText.isBlank()) {
+            showToast("Paste or type a script first to Auto-Direct")
+            return
+        }
+        val directed = ScriptAutoDirector.autoDirect(project.scriptText, project.characters)
+        if (directed.dialogueLineCount == 0) {
+            showToast("Add at least one dialogue line to Auto-Direct")
+            return
+        }
+        val compiled = ScriptEngine.compile(directed.directedScript, project.characters, project.audioAssets)
+        updateActiveProject { p ->
+            val updatedLangs = p.languageVersions.map {
+                if (it.code == p.activeLanguageCode) it.copy(scriptText = directed.directedScript) else it
+            }
+            val firstScene = compiled.events.firstOrNull { it.trackType == TrackType.SCENE }
+            p.copy(
+                scriptText = directed.directedScript,
+                languageVersions = updatedLangs,
+                timelineEvents = if (compiled.events.isNotEmpty()) compiled.events else p.timelineEvents,
+                activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
+                lighting = firstScene?.lighting?.let { SceneEvaluator.lightingPresetDefaults(it) } ?: p.lighting
+            )
+        }
+        _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
+        showToast("Auto-directed ${directed.sceneCount} scene(s) across ${directed.dialogueLineCount} lines!")
+    }
+
+    /**
+     * Generates offline Android TTS voice files for every dialogue line in the current script
+     * that does not already reference an existing audio clip, using each character's own VoiceProfile,
+     * attaches `| audio: <file>` to those lines, and compiles the timeline with lip-sync.
+     */
+    fun generateOfflineTtsVoicesForScript() {
+        val project = _uiState.value.activeProject ?: return
+        if (_uiState.value.isGeneratingTts) return
+
+        val parsed = ScriptEngine.compile(project.scriptText, project.characters, project.audioAssets)
+        val existingFileNames = project.audioAssets.map { it.fileName.lowercase() }.toSet()
+        val unvoicedCmds = parsed.statements
+            .filterIsInstance<ScriptStatement.CharacterActionCmd>()
+            .filter { cmd ->
+                !cmd.dialogueText.isNullOrBlank() &&
+                    (cmd.audioFileName.isNullOrBlank() || cmd.audioFileName.lowercase() !in existingFileNames)
+            }
+
+        if (unvoicedCmds.isEmpty()) {
+            compileScriptToTimeline()
+            showToast("All script dialogue lines already have voice audio")
+            return
+        }
+
+        pausePlayback()
+        _uiState.update {
+            it.copy(
+                isGeneratingTts = true,
+                scriptTtsProgressText = "Voicing 1/${unvoicedCmds.size}…",
+                bannerError = null
+            )
+        }
+
+        viewModelScope.launch {
+            val lines = project.scriptText.lines().toMutableList()
+            val generatedAssets = mutableListOf<AudioAsset>()
+            var lastError: Throwable? = null
+
+            for ((index, cmd) in unvoicedCmds.withIndex()) {
+                _uiState.update {
+                    it.copy(scriptTtsProgressText = "Voicing ${index + 1}/${unvoicedCmds.size}…")
+                }
+                val charNameLower = cmd.characterName.trim().lowercase()
+                val character = project.characters.firstOrNull {
+                    it.name.lowercase() == charNameLower ||
+                        (it.alias.isNotBlank() && it.alias.lowercase() == charNameLower)
+                } ?: continue
+                val dialogue = cmd.dialogueText?.trim().orEmpty()
+                if (dialogue.isEmpty()) continue
+
+                val res = audioEngine.synthesizeTtsToAsset(
+                    dialogueText = dialogue,
+                    characterName = character.name,
+                    characterId = character.id,
+                    voiceProfile = character.voiceProfile
+                )
+                res.onSuccess { asset ->
+                    generatedAssets += asset
+                    val lineIdx = cmd.line - 1
+                    if (lineIdx in lines.indices) {
+                        val original = lines[lineIdx]
+                        val closeBracket = original.indexOf(']')
+                        if (closeBracket > 0 && !original.substring(0, closeBracket).contains("audio:", ignoreCase = true)) {
+                            lines[lineIdx] = original.substring(0, closeBracket) +
+                                " | audio: ${asset.fileName}" +
+                                original.substring(closeBracket)
+                        }
+                    }
+                }.onFailure { err ->
+                    lastError = err
+                }
+            }
+
+            if (generatedAssets.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        isGeneratingTts = false,
+                        scriptTtsProgressText = null,
+                        bannerError = StudioBannerError(
+                            title = "Script Offline TTS Failed",
+                            detail = lastError?.message
+                                ?: "Android built-in Text-to-Speech could not synthesize the script dialogue. Verify offline TTS voice data is installed on this device."
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val updatedScript = lines.joinToString("\n")
+            val combinedAssets = project.audioAssets + generatedAssets
+            val recompiled = ScriptEngine.compile(updatedScript, project.characters, combinedAssets)
+
+            updateActiveProject { p ->
+                val updatedLangs = p.languageVersions.map {
+                    if (it.code == p.activeLanguageCode) it.copy(scriptText = updatedScript) else it
+                }
+                val firstScene = recompiled.events.firstOrNull { it.trackType == TrackType.SCENE }
+                p.copy(
+                    scriptText = updatedScript,
+                    languageVersions = updatedLangs,
+                    audioAssets = p.audioAssets + generatedAssets,
+                    timelineEvents = if (recompiled.events.isNotEmpty()) recompiled.events else p.timelineEvents,
+                    activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
+                    lighting = firstScene?.lighting?.let { SceneEvaluator.lightingPresetDefaults(it) } ?: p.lighting
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    isGeneratingTts = false,
+                    scriptTtsProgressText = null,
+                    diagnostics = recompiled.diagnostics,
+                    selectedAudioId = generatedAssets.last().id
+                )
+            }
+            showToast("Generated ${generatedAssets.size} offline voices & compiled timeline!")
+        }
     }
 
     fun switchLanguageVersion(langCode: String) {

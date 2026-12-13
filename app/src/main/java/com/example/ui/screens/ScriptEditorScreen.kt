@@ -26,14 +26,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Splitscreen
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -179,7 +183,10 @@ fun ScriptEditorScreen(
         }
 
         // Quick-Insert Stage Direction Chips
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             items(quickSnippets) { (label, snippet) ->
                 StudioSelectChip(
                     label = "+ $label",
@@ -190,6 +197,79 @@ fun ScriptEditorScreen(
                         viewModel.updateScriptText(updated)
                     }
                 )
+            }
+        }
+
+        // 1-Tap Offline Automation Row: Auto-Direct (Scenes + Cameras + Poses) & Voice Script (TTS)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { viewModel.autoDirectCurrentScript() },
+                enabled = !state.isGeneratingTts && textFieldValue.text.isNotBlank(),
+                border = BorderStroke(1.dp, StudioAccentPrimary),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("script_auto_direct_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoFixHigh,
+                    contentDescription = null,
+                    tint = StudioAccentPrimary,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Auto-Direct Scenes",
+                    color = StudioTextPrimary,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1
+                )
+            }
+            OutlinedButton(
+                onClick = { viewModel.generateOfflineTtsVoicesForScript() },
+                enabled = !state.isGeneratingTts && textFieldValue.text.isNotBlank(),
+                border = BorderStroke(1.dp, StudioAccentSecondary),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("script_generate_tts_button")
+            ) {
+                if (state.isGeneratingTts) {
+                    CircularProgressIndicator(
+                        color = StudioAccentSecondary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = state.scriptTtsProgressText ?: "Voicing…",
+                        color = StudioAccentSecondary,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = StudioAccentSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Voice Script (TTS)",
+                        color = StudioTextPrimary,
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1
+                    )
+                }
             }
         }
 

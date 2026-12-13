@@ -387,7 +387,7 @@ data class CharacterProfile(
 // --- Cinematic Camera System ---
 
 enum class CameraPreset(val displayName: String, val scriptAliases: List<String>) {
-    WIDE("Wide Establishing", listOf("wide", "wide shot", "ws", "wide establishing", "wide establishing shot")),
+    WIDE("Wide Establishing", listOf("wide", "wide shot", "ws", "wide establishing", "wide establishing shot", "two-shot", "two shot", "2-shot")),
     CLOSE_UP("Close-Up", listOf("close-up", "close up", "closeup", "cu")),
     DRAMATIC_LOW_ANGLE("Dramatic Low Angle", listOf("low angle", "dramatic low angle", "hero angle")),
     HIGH_ANGLE("High Angle", listOf("high angle", "top angle", "bird eye")),
@@ -415,9 +415,9 @@ enum class CameraPreset(val displayName: String, val scriptAliases: List<String>
 
 enum class CameraMovement(val displayName: String, val scriptAliases: List<String> = emptyList()) {
     STATIC("Static", listOf("static", "static camera")),
-    SLOW_PUSH_IN("Slow Push-In", listOf("slow push-in", "slow push in", "push in")),
-    SLOW_PULL_OUT("Slow Pull-Out", listOf("slow pull-out", "slow pull out", "pull out")),
-    PAN_LEFT_TO_RIGHT("Left-to-Right Pan", listOf("left-to-right pan", "left to right pan")),
+    SLOW_PUSH_IN("Slow Push-In", listOf("slow push-in", "slow push in", "push in", "quick push-in", "quick push in", "fast push-in")),
+    SLOW_PULL_OUT("Slow Pull-Out", listOf("slow pull-out", "slow pull out", "pull out", "slow pull-back", "slow pull back", "pull back", "pull-back")),
+    PAN_LEFT_TO_RIGHT("Left-to-Right Pan", listOf("left-to-right pan", "left to right pan", "slow pan", "pan", "gentle pan")),
     PAN_RIGHT_TO_LEFT("Right-to-Left Pan", listOf("right-to-left pan", "right to left pan")),
     ORBIT("Orbit", listOf("orbit")),
     FOLLOW_CHARACTER("Character Follow", listOf("follow character", "character follow")),
