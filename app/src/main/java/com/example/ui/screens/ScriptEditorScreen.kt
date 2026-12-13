@@ -309,7 +309,7 @@ fun ScriptEditorScreen(
             ) {
                 // Line number gutter
                 Column(
-                    modifier = Modifier.width(34.dp),
+                    modifier = Modifier.width(42.dp),
                     horizontalAlignment = Alignment.End
                 ) {
                     lines.indices.forEach { i ->

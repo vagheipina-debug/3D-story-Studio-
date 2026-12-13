@@ -122,7 +122,7 @@ class VideoExporter(
             val width = settings.resolution.width
             val height = settings.resolution.height
             val fps = settings.fps.coerceIn(24, 60)
-            val durationSec = project.totalDurationSec.coerceIn(1f, 180f)
+            val durationSec = project.totalDurationSec.coerceIn(1f, 600f)
             val totalFrames = (durationSec * fps).toInt().coerceAtLeast(1)
 
             // Pre-flight free storage check (estimated size * 2 safety buffer, minimum 25 MB)
