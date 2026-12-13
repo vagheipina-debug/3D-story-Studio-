@@ -2,6 +2,7 @@ package com.example.script
 
 import com.example.audio.HindiTextProcessor
 import com.example.audio.ProceduralSfxEngine
+import com.example.data.CharacterRegistry
 import com.example.model.AnimationState
 import com.example.model.AudioAsset
 import com.example.model.CameraMovement
@@ -11,12 +12,14 @@ import com.example.model.DiagnosticSeverity
 import com.example.model.EnvironmentPreset
 import com.example.model.FacialExpression
 import com.example.model.LightingPreset
+import com.example.model.RigType
 import com.example.model.ScriptDiagnostic
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.model.TransitionType
 import com.example.model.VfxType
 import kotlin.math.abs
+import kotlin.math.hypot
 
 sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
     data class SceneCmd(
@@ -25,6 +28,16 @@ sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
         val environmentName: String,
         val lightingName: String?,
         val startSec: Float?
+    ) : ScriptStatement(line, raw)
+
+    data class CharSpawnCmd(
+        val line: Int,
+        val raw: String,
+        val characterNames: List<String>,
+        val posX: Float? = null,
+        val posY: Float? = null,
+        val posZ: Float? = null,
+        val heldItem: String? = null
     ) : ScriptStatement(line, raw)
 
     data class CameraCmd(
@@ -49,7 +62,11 @@ sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
         val posY: Float?,
         val posZ: Float?,
         val durationSec: Float?,
-        val startSec: Float?
+        val startSec: Float?,
+        val direction: String? = null,
+        val heldItem: String? = null,
+        val attachToPreviousTake: Boolean = false,
+        val isSilentActionCue: Boolean = false
     ) : ScriptStatement(line, raw)
 
     data class SfxCmd(
@@ -104,7 +121,9 @@ sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
 data class ScriptCompilationResult(
     val statements: List<ScriptStatement>,
     val events: List<TimelineEvent>,
-    val diagnostics: List<ScriptDiagnostic>
+    val diagnostics: List<ScriptDiagnostic>,
+    val resolvedCharacters: List<CharacterProfile> = emptyList(),
+    val newlySpawnedCharacters: List<CharacterProfile> = emptyList()
 ) {
     val hasErrors: Boolean get() = diagnostics.any { it.severity == DiagnosticSeverity.ERROR }
     val errorCount: Int get() = diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
@@ -112,21 +131,31 @@ data class ScriptCompilationResult(
 }
 
 /**
- * Deterministic Script-as-Direction parser, validator, and timeline compiler.
+ * Deterministic Script-as-Direction parser, validator, dynamic 100-character auto-spawner,
+ * and timeline compiler.
  * Produces repeatable multi-track timelines for identical scripts and assets.
  */
 object ScriptEngine {
 
     private val KNOWN_KEYWORDS = setOf(
-        "SCENE", "CAM", "CAMERA", "CHARACTER", "ANIMATION", "ACTION", "EXPRESSION",
-        "VFX", "SFX", "MUSIC", "SUBTITLE", "WAIT", "TRANSITION"
+        "SCENE", "CAM", "CAMERA", "CHAR", "CHARACTER", "ANIMATION", "ACTION", "MOVE",
+        "EXPRESSION", "VFX", "SFX", "MUSIC", "SUBTITLE", "WAIT", "TRANSITION"
     )
 
     private val STANDALONE_LOCOMOTION_TAGS = setOf(
-        "RUN", "RUNNING", "SPRINT", "WALK", "WALKING", "IDLE"
+        "RUN", "RUNNING", "SPRINT", "WALK", "WALKING", "IDLE", "JUMP", "SNATCH"
+    )
+
+    private val DIRECTION_KEYWORDS = setOf(
+        "RIGHT", "LEFT", "CENTER", "CENTRE", "ACROSS", "FORWARD", "BACK", "AWAY",
+        "STAGE_LEFT", "STAGE_RIGHT"
     )
 
     private val INLINE_TAG_REGEX = Regex("\\[([^\\]]+)\\]")
+    private val ARROW_SPLIT_REGEX = Regex("\\s*(?:->|=>|→)\\s*")
+    private val HOLDING_PHRASE_REGEX = Regex(
+        """(?i)\b(?:holding|carrying|with|grabbing|stealing|snatching)\s+(?:a\s+|an\s+|the\s+|some\s+)?([a-z0-9][a-z0-9 _-]{1,28}?)(?=\s*(?:,|\]|\)|$|across|left|right|away|into|down|through|while|and\b))"""
+    )
 
     const val DEFAULT_PAUSE_BUFFER_SEC = 0.25f
 
@@ -134,11 +163,13 @@ object ScriptEngine {
         scriptText: String,
         characters: List<CharacterProfile>,
         audioAssets: List<AudioAsset>,
-        pauseBufferSec: Float = DEFAULT_PAUSE_BUFFER_SEC
+        pauseBufferSec: Float = DEFAULT_PAUSE_BUFFER_SEC,
+        autoSpawnMissing: Boolean = false
     ): ScriptCompilationResult {
         val diagnostics = mutableListOf<ScriptDiagnostic>()
         val statements = mutableListOf<ScriptStatement>()
         val lines = scriptText.lines()
+        val enrichedCast = CharacterRegistry.enrichExistingProfiles(characters)
 
         lines.forEachIndexed { idx, rawLine ->
             val lineNumber = idx + 1
@@ -148,6 +179,18 @@ object ScriptEngine {
             }
 
             if (!trimmed.startsWith("[")) {
+                // Smart fallback keyword detection for natural stage notes like:
+                // "Cheeku is running", "monkey runs across the street holding a jalebi box", "(Cheeku jumps)"
+                val parsedStageNote = tryParseNaturalStageNote(
+                    line = trimmed,
+                    lineNumber = lineNumber,
+                    existingCharacters = enrichedCast
+                )
+                if (parsedStageNote != null) {
+                    statements.add(parsedStageNote)
+                    return@forEachIndexed
+                }
+
                 diagnostics.add(
                     ScriptDiagnostic(
                         lineNumber = lineNumber,
@@ -160,7 +203,7 @@ object ScriptEngine {
             }
 
             // Extract one or more chained leading [TAG] blocks on the same line, e.g.:
-            // [SHERU, run, position=(4,0,0), duration=2.0s] [VFX: DUST] [SFX: WHOOSH]: "Raju, ruko!"
+            // [RAJU, shout] [ACTION: CHEEKU -> RUN, to=RIGHT, holding="jalebi box"] [VFX: DUST]: "Stop that monkey!"
             val leadingBlocks = mutableListOf<String>()
             var posIdx = 0
             while (posIdx < trimmed.length) {
@@ -189,7 +232,7 @@ object ScriptEngine {
             val remainder = trimmed.substring(posIdx).trim()
             val rawDialogueText = parseDialogueSuffix(remainder, lineNumber, trimmed, diagnostics)
 
-            // Also extract any embedded [VFX: ...], [SFX: ...], [ACTION: ...], [CAM: ...], [RUN] tags inside quotes
+            // Also extract any embedded [VFX: ...], [SFX: ...], [ACTION: ...], [MOVE: ...], [RUN] tags inside quotes
             // and strip them completely from dialogue/subtitles so tags are NEVER spoken or displayed.
             val embeddedTags = mutableListOf<String>()
             val dialogueText = rawDialogueText?.let { rawDlg ->
@@ -214,42 +257,50 @@ object ScriptEngine {
                 return@forEachIndexed
             }
 
-            // Parse primary block (index 0) and any companion chained/embedded blocks on the same line
-            val hasPrimaryCharacterTake = leadingBlocks.any { block ->
-                val headPart = splitTopLevel(block, '|').firstOrNull()?.trim().orEmpty()
-                val cIdx = findCommandColon(headPart)
-                if (cIdx > 0) {
-                    val kw = headPart.substring(0, cIdx).trim().uppercase()
-                    kw in setOf("CHARACTER", "ANIMATION", "ACTION", "EXPRESSION")
-                } else {
-                    true
-                }
-            }
-
-            // Order blocks so CAM/SCENE come first, then primary CHARACTER/ACTION (receiving dialogueText),
-            // then attached VFX/SFX companion tags sharing the exact same timestamp!
+            // Identify which block owns the spoken dialogue (if any) vs companion silent actions / VFX / SFX
             val allTagBlocks = leadingBlocks + embeddedTags
             val primaryDialogueIndex = allTagBlocks.indexOfFirst { block ->
                 val headPart = splitTopLevel(block, '|').firstOrNull()?.trim().orEmpty()
                 val cIdx = findCommandColon(headPart)
                 if (cIdx > 0) {
                     val kw = headPart.substring(0, cIdx).trim().uppercase()
-                    kw in setOf("CHARACTER", "ANIMATION", "ACTION", "EXPRESSION", "SUBTITLE")
+                    kw in setOf("CHARACTER", "ANIMATION", "EXPRESSION", "SUBTITLE")
+                } else {
+                    val firstTok = splitTopLevel(headPart, ',').firstOrNull()?.trim().orEmpty()
+                    firstTok.uppercase() !in STANDALONE_LOCOMOTION_TAGS
+                }
+            }.let { idxFound ->
+                if (idxFound >= 0) idxFound else allTagBlocks.indexOfFirst { block ->
+                    val headPart = splitTopLevel(block, '|').firstOrNull()?.trim().orEmpty()
+                    val cIdx = findCommandColon(headPart)
+                    if (cIdx > 0) headPart.substring(0, cIdx).trim().uppercase() in setOf("ACTION", "MOVE") else true
+                }.coerceAtLeast(0)
+            }
+
+            val hasPrimaryCharacterTake = dialogueText != null || allTagBlocks.any { block ->
+                val headPart = splitTopLevel(block, '|').firstOrNull()?.trim().orEmpty()
+                val cIdx = findCommandColon(headPart)
+                if (cIdx > 0) {
+                    val kw = headPart.substring(0, cIdx).trim().uppercase()
+                    kw in setOf("CHARACTER", "ANIMATION", "ACTION", "MOVE", "EXPRESSION") ||
+                        isCharacterShorthandKeyword(kw, headPart.substring(cIdx + 1).trim(), enrichedCast)
                 } else {
                     true
                 }
-            }.let { if (it >= 0) it else 0 }
+            }
 
+            // Order blocks so SCENE -> CHAR -> CAM -> primary dialogue/character take -> companion actions/VFX/SFX
             val orderedIndices = allTagBlocks.indices.sortedBy { i ->
                 val headPart = splitTopLevel(allTagBlocks[i], '|').firstOrNull()?.trim().orEmpty()
                 val cIdx = findCommandColon(headPart)
                 val kw = if (cIdx > 0) headPart.substring(0, cIdx).trim().uppercase() else ""
                 when {
                     kw == "SCENE" -> 0
-                    kw == "CAM" || kw == "CAMERA" -> 1
-                    i == primaryDialogueIndex -> 2
-                    kw == "VFX" || kw == "SFX" -> 3
-                    else -> 2
+                    kw == "CHAR" -> 1
+                    kw == "CAM" || kw == "CAMERA" -> 2
+                    i == primaryDialogueIndex -> 3
+                    kw == "ACTION" || kw == "MOVE" || kw == "VFX" || kw == "SFX" -> 4
+                    else -> 4
                 }
             }
 
@@ -271,24 +322,138 @@ object ScriptEngine {
                     attachCompanion = attachCompanion,
                     lineNumber = lineNumber,
                     trimmed = trimmed,
+                    existingCharacters = enrichedCast,
                     statements = statements,
                     diagnostics = diagnostics
                 )
             }
         }
 
-        // Semantic validation & deterministic timeline compilation
+        // Semantic validation, dynamic per-scene auto-spawning & deterministic timeline compilation
+        val workingCast = enrichedCast.toMutableList()
+        val newlySpawned = mutableListOf<CharacterProfile>()
         val events = compileStatements(
             statements = statements,
-            characters = characters,
+            workingCast = workingCast,
+            newlySpawned = newlySpawned,
             audioAssets = audioAssets,
             diagnostics = diagnostics,
-            pauseBufferSec = pauseBufferSec.coerceIn(0f, 1.5f)
+            pauseBufferSec = pauseBufferSec.coerceIn(0f, 1.5f),
+            autoSpawnMissing = autoSpawnMissing
         )
         return ScriptCompilationResult(
             statements = statements,
             events = events,
-            diagnostics = diagnostics.sortedBy { it.lineNumber }
+            diagnostics = diagnostics.sortedBy { it.lineNumber },
+            resolvedCharacters = workingCast.toList(),
+            newlySpawnedCharacters = newlySpawned.toList()
+        )
+    }
+
+    /**
+     * Checks if a colon-prefixed tag like `[CHEEKU: RUN]` or `[CHEEKU: JUMP -> RIGHT]` is a character
+     * action shorthand rather than a built-in command keyword.
+     */
+    private fun isCharacterShorthandKeyword(
+        keyword: String,
+        argString: String,
+        existingCharacters: List<CharacterProfile>
+    ): Boolean {
+        if (keyword in KNOWN_KEYWORDS) return false
+        val matchesCast = CharacterRegistry.matchExisting(keyword, existingCharacters) != null
+        val matchesRegistry = CharacterRegistry.lookup(keyword) != null
+        if (matchesCast || matchesRegistry) return true
+
+        // Also allow custom character names when the right-hand side is clearly a valid animation or direction
+        val firstWord = argString.split(Regex("[,\\s]+")).firstOrNull()?.trim().orEmpty()
+        if (firstWord.isNotEmpty() && (AnimationState.fromScriptName(firstWord) != null || firstWord.uppercase() in DIRECTION_KEYWORDS)) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Smart fallback parser for natural stage notes like:
+     * - "Cheeku is running"
+     * - "monkey runs across the street holding a jalebi box"
+     * - "(Meanwhile Cheeku leaps right holding a jalebi box)"
+     */
+    private fun tryParseNaturalStageNote(
+        line: String,
+        lineNumber: Int,
+        existingCharacters: List<CharacterProfile>
+    ): ScriptStatement.CharacterActionCmd? {
+        val cleaned = line.trim()
+            .removePrefix("(").removeSuffix(")")
+            .removePrefix("*").removeSuffix("*")
+            .removePrefix("-").trim()
+        if (cleaned.isEmpty()) return null
+        val lower = cleaned.lowercase()
+
+        // Detect action verb
+        val detectedAnim: AnimationState = when {
+            Regex("""\b(run|runs|running|sprint|sprints|sprinting|dash|dashes|dashing|flee|flees|fleeing|bolting|bolts|scamper|scampers|scampering)\b""").containsMatchIn(lower) ->
+                AnimationState.RUN
+            Regex("""\b(snatch|snatches|snatching|steal|steals|stealing|grab|grabs|grabbing|swipe|swipes)\b""").containsMatchIn(lower) ->
+                AnimationState.SNATCH
+            Regex("""\b(jump|jumps|jumping|leap|leaps|leaping|hop|hops|hopping|bound|bounds|bounding)\b""").containsMatchIn(lower) ->
+                AnimationState.JUMP
+            Regex("""\b(walk|walks|walking|stroll|strolls|strolling|sneak|sneaks|sneaking)\b""").containsMatchIn(lower) ->
+                AnimationState.WALK
+            else -> return null
+        }
+
+        // Detect character name from existing cast or 100+ CharacterRegistry (longest match first)
+        val normalizedSpace = lower.replace("-", " ").replace("_", " ")
+        var matchedCharName: String? = null
+
+        val castCandidates = existingCharacters
+            .flatMap { ch ->
+                (listOf(ch.name, ch.alias) + ch.aliases)
+                    .filter { it.isNotBlank() }
+                    .map { it.lowercase().replace("_", " ") to ch.name }
+            }
+            .sortedByDescending { it.first.length }
+
+        for ((token, canonical) in castCandidates) {
+            if (token.length >= 2 && Regex("""\b${Regex.escape(token)}\b""").containsMatchIn(normalizedSpace)) {
+                matchedCharName = canonical
+                break
+            }
+        }
+
+        if (matchedCharName == null) {
+            for (regKey in CharacterRegistry.ALL_SEARCH_KEYS_DESC) {
+                val spacedKey = regKey.replace("_", " ")
+                if (Regex("""\b${Regex.escape(spacedKey)}\b""").containsMatchIn(normalizedSpace)) {
+                    matchedCharName = CharacterRegistry.toCanonicalScriptName(regKey)
+                    break
+                }
+            }
+        }
+        if (matchedCharName == null) return null
+
+        val direction = extractDirectionFromPhrase(lower) ?: if (lower.contains("across") || lower.contains("street")) "ACROSS" else null
+        val heldItem = extractHeldItemFromPhrase(cleaned)
+        val concurrent = lower.startsWith("while ") || lower.startsWith("meanwhile") || lower.startsWith("as ")
+
+        return ScriptStatement.CharacterActionCmd(
+            line = lineNumber,
+            raw = line,
+            characterName = matchedCharName,
+            actionName = detectedAnim.name,
+            expressionName = null,
+            audioFileName = null,
+            dialogueText = null,
+            posX = null,
+            posY = null,
+            posZ = null,
+            durationSec = null,
+            startSec = null,
+            direction = direction,
+            heldItem = heldItem,
+            attachToPreviousTake = concurrent,
+            isSilentActionCue = true
         )
     }
 
@@ -299,102 +464,272 @@ object ScriptEngine {
         attachCompanion: Boolean,
         lineNumber: Int,
         trimmed: String,
+        existingCharacters: List<CharacterProfile>,
         statements: MutableList<ScriptStatement>,
         diagnostics: MutableList<ScriptDiagnostic>
     ) {
+        val colonIndex = findCommandColon(head)
+        if (colonIndex > 0) {
+            val keyword = head.substring(0, colonIndex).trim().uppercase()
+            val argString = head.substring(colonIndex + 1).trim()
+            val tokens = splitTopLevel(argString, ',').map { it.trim() }.filter { it.isNotEmpty() }
+            val params = parseKeyValues(tokens)
+            val positional = tokens.filter { !it.contains("=") }
 
-            val colonIndex = findCommandColon(head)
-            if (colonIndex > 0) {
-                val keyword = head.substring(0, colonIndex).trim().uppercase()
-                val argString = head.substring(colonIndex + 1).trim()
-                val tokens = splitTopLevel(argString, ',').map { it.trim() }.filter { it.isNotEmpty() }
-                val params = parseKeyValues(tokens)
-                val positional = tokens.filter { !it.contains("=") }
-
-                when (keyword) {
-                    "SCENE" -> {
-                        val env = positional.getOrNull(0)
-                        if (env.isNullOrBlank()) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SCENE requires an environment name.", trimmed))
-                        } else {
-                            statements.add(
-                                ScriptStatement.SceneCmd(
-                                    line = lineNumber,
-                                    raw = trimmed,
-                                    environmentName = env,
-                                    lightingName = positional.getOrNull(1) ?: params["lighting"],
-                                    startSec = parseDurationSeconds(params["start"])
-                                )
-                            )
-                        }
-                    }
-
-                    "CAM", "CAMERA" -> {
-                        val preset = positional.getOrNull(0) ?: params["preset"] ?: "Wide"
-                        val movement = positional.getOrNull(1) ?: params["move"] ?: params["movement"]
+            when (keyword) {
+                "SCENE" -> {
+                    val env = positional.getOrNull(0)
+                    if (env.isNullOrBlank()) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SCENE requires an environment name.", trimmed))
+                    } else {
                         statements.add(
-                            ScriptStatement.CameraCmd(
+                            ScriptStatement.SceneCmd(
                                 line = lineNumber,
                                 raw = trimmed,
-                                presetName = preset,
-                                movementName = movement,
-                                targetName = params["target"],
-                                durationSec = parseDurationSeconds(params["duration"]),
+                                environmentName = env,
+                                lightingName = positional.getOrNull(1) ?: params["lighting"],
                                 startSec = parseDurationSeconds(params["start"])
                             )
                         )
                     }
+                }
 
-                    "CHARACTER", "ANIMATION", "EXPRESSION" -> {
-                        val charName = positional.getOrNull(0) ?: params["character"] ?: params["target"]
-                        if (charName.isNullOrBlank()) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "$keyword requires a character name.", trimmed))
-                        } else {
-                            val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
-                            val animArg = if (keyword == "EXPRESSION") null else positional.getOrNull(1) ?: params["animation"] ?: params["action"]
-                            val exprArg = if (keyword == "EXPRESSION") positional.getOrNull(1) else params["expression"]
-                            statements.add(
-                                ScriptStatement.CharacterActionCmd(
-                                    line = lineNumber,
-                                    raw = trimmed,
-                                    characterName = charName,
-                                    actionName = animArg,
-                                    expressionName = exprArg,
-                                    audioFileName = pipeAudio ?: params["audio"],
-                                    dialogueText = dialogueText,
-                                    posX = pos?.first,
-                                    posY = pos?.second,
-                                    posZ = pos?.third,
-                                    durationSec = parseDurationSeconds(params["duration"]),
-                                    startSec = parseDurationSeconds(params["start"])
-                                )
+                "CHAR" -> {
+                    val pos = parseVec3(params["position"] ?: params["pos"] ?: params["at"])
+                    val held = cleanPropValue(params["holding"] ?: params["item"] ?: params["prop"])
+                    val names = positional.filter { it.isNotBlank() }
+                        .ifEmpty { listOfNotNull(params["name"] ?: params["character"] ?: params["target"]) }
+                    if (names.isEmpty()) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "CHAR requires at least one character name (e.g. [CHAR: CHEEKU]).", trimmed))
+                    } else {
+                        statements.add(
+                            ScriptStatement.CharSpawnCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                characterNames = names,
+                                posX = pos?.first,
+                                posY = pos?.second,
+                                posZ = pos?.third,
+                                heldItem = held
                             )
-                        }
+                        )
                     }
+                }
 
-                    "ACTION" -> {
-                        // Supports both [ACTION: RUN, target=SHERU, position=(4,0,0)] and [ACTION: SHERU, run, position=(4,0,0)]
-                        val firstPos = positional.getOrNull(0)
-                        val secondPos = positional.getOrNull(1)
-                        val firstIsAnim = firstPos != null && AnimationState.fromScriptName(firstPos) != null
-                        val charName = when {
-                            !params["target"].isNullOrBlank() -> params["target"]!!
-                            !params["character"].isNullOrBlank() -> params["character"]!!
-                            !firstIsAnim && !firstPos.isNullOrBlank() -> firstPos
-                            else -> "" // Resolves to active / first character during compilation
-                        }
-                        val animArg = when {
-                            firstIsAnim -> firstPos
-                            !secondPos.isNullOrBlank() -> secondPos
-                            else -> params["animation"] ?: params["action"]
-                        }
+                "CAM", "CAMERA" -> {
+                    val preset = positional.getOrNull(0) ?: params["preset"] ?: "Wide"
+                    val movement = positional.getOrNull(1) ?: params["move"] ?: params["movement"]
+                    statements.add(
+                        ScriptStatement.CameraCmd(
+                            line = lineNumber,
+                            raw = trimmed,
+                            presetName = preset,
+                            movementName = movement,
+                            targetName = params["target"],
+                            durationSec = parseDurationSeconds(params["duration"]),
+                            startSec = parseDurationSeconds(params["start"])
+                        )
+                    )
+                }
+
+                "CHARACTER", "ANIMATION", "EXPRESSION" -> {
+                    val charName = positional.getOrNull(0) ?: params["character"] ?: params["target"]
+                    if (charName.isNullOrBlank()) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "$keyword requires a character name.", trimmed))
+                    } else {
                         val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+                        val animArg = if (keyword == "EXPRESSION") null else positional.getOrNull(1) ?: params["animation"] ?: params["action"]
+                        val exprArg = if (keyword == "EXPRESSION") positional.getOrNull(1) else params["expression"]
+                        val held = cleanPropValue(params["holding"] ?: params["item"] ?: params["prop"])
+                        val dir = extractDirectionFromParam(params["to"] ?: params["direction"] ?: params["dir"])
                         statements.add(
                             ScriptStatement.CharacterActionCmd(
                                 line = lineNumber,
                                 raw = trimmed,
                                 characterName = charName,
                                 actionName = animArg,
+                                expressionName = exprArg,
+                                audioFileName = pipeAudio ?: params["audio"],
+                                dialogueText = dialogueText,
+                                posX = pos?.first,
+                                posY = pos?.second,
+                                posZ = pos?.third,
+                                durationSec = parseDurationSeconds(params["duration"]),
+                                startSec = parseDurationSeconds(params["start"]),
+                                direction = dir,
+                                heldItem = held,
+                                attachToPreviousTake = attachCompanion,
+                                isSilentActionCue = dialogueText == null && pipeAudio == null && params["audio"] == null
+                            )
+                        )
+                    }
+                }
+
+                "ACTION" -> {
+                    // Supports all forms:
+                    // [ACTION: CHEEKU -> RUN, to=RIGHT, holding="jalebi box"]
+                    // [ACTION: CHEEKU RUNS RIGHT holding="jalebi box"]
+                    // [ACTION: RUN, target=SHERU, position=(4,0,0)]
+                    // [ACTION: SHERU, run, position=(4,0,0)]
+                    parseFlexibleActionOrMove(
+                        isMoveCommand = false,
+                        positional = positional,
+                        params = params,
+                        pipeAudio = pipeAudio,
+                        dialogueText = dialogueText,
+                        attachCompanion = attachCompanion,
+                        lineNumber = lineNumber,
+                        trimmed = trimmed,
+                        statements = statements
+                    )
+                }
+
+                "MOVE" -> {
+                    // Supports:
+                    // [MOVE: CHEEKU -> RIGHT, action=RUN, duration=2.4s]
+                    // [MOVE: CHEEKU -> (3.5, 0, 0.4), holding="jalebi box"]
+                    // [MOVE: CHEEKU, LEFT]
+                    parseFlexibleActionOrMove(
+                        isMoveCommand = true,
+                        positional = positional,
+                        params = params,
+                        pipeAudio = pipeAudio,
+                        dialogueText = dialogueText,
+                        attachCompanion = attachCompanion,
+                        lineNumber = lineNumber,
+                        trimmed = trimmed,
+                        statements = statements
+                    )
+                }
+
+                "VFX" -> {
+                    val vfxName = positional.getOrNull(0) ?: params["type"] ?: params["effect"]
+                    if (vfxName.isNullOrBlank()) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "VFX requires an effect name (e.g. DUST, SWEAT, SPEED_LINES, SPARKS).", trimmed))
+                    } else {
+                        statements.add(
+                            ScriptStatement.VfxCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                vfxName = vfxName,
+                                targetName = params["target"] ?: params["character"] ?: positional.getOrNull(1),
+                                durationSec = parseDurationSeconds(params["duration"]),
+                                startSec = parseDurationSeconds(params["start"]),
+                                attachToPreviousTake = attachCompanion
+                            )
+                        )
+                    }
+                }
+
+                "SFX" -> {
+                    val file = positional.getOrNull(0) ?: params["audio"] ?: params["file"] ?: params["type"]
+                    if (file.isNullOrBlank()) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SFX requires an audio filename or preset (e.g. WHOOSH, TRAIN_HORN, GASP, THUD).", trimmed))
+                    } else {
+                        statements.add(
+                            ScriptStatement.SfxCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                audioFileName = file,
+                                volume = params["volume"]?.toFloatOrNull(),
+                                startSec = parseDurationSeconds(params["start"]),
+                                attachToPreviousTake = attachCompanion
+                            )
+                        )
+                    }
+                }
+
+                "MUSIC" -> {
+                    val file = positional.getOrNull(0) ?: params["audio"] ?: params["file"]
+                    if (file.isNullOrBlank()) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "MUSIC requires an audio filename.", trimmed))
+                    } else {
+                        statements.add(
+                            ScriptStatement.MusicCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                audioFileName = file,
+                                volume = params["volume"]?.toFloatOrNull(),
+                                startSec = parseDurationSeconds(params["start"])
+                            )
+                        )
+                    }
+                }
+
+                "SUBTITLE" -> {
+                    val rawSub = dialogueText ?: positional.getOrNull(0)?.trim('"') ?: params["text"]?.trim('"')
+                    if (rawSub.isNullOrBlank()) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SUBTITLE requires text.", trimmed))
+                    } else {
+                        statements.add(
+                            ScriptStatement.SubtitleCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                text = rawSub,
+                                durationSec = parseDurationSeconds(params["duration"]),
+                                startSec = parseDurationSeconds(params["start"])
+                            )
+                        )
+                    }
+                }
+
+                "WAIT" -> {
+                    val dur = parseDurationSeconds(positional.getOrNull(0) ?: params["duration"])
+                    if (dur == null || dur <= 0f) {
+                        diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "WAIT requires a positive duration like 1.5s.", trimmed))
+                    } else {
+                        statements.add(ScriptStatement.WaitCmd(lineNumber, trimmed, dur))
+                    }
+                }
+
+                "TRANSITION" -> {
+                    val type = positional.getOrNull(0) ?: "Fade"
+                    statements.add(
+                        ScriptStatement.TransitionCmd(
+                            line = lineNumber,
+                            raw = trimmed,
+                            transitionName = type,
+                            durationSec = parseDurationSeconds(params["duration"])
+                        )
+                    )
+                }
+
+                else -> {
+                    // Support character action shorthand: [CHEEKU: RUN], [CHEEKU: RUN -> RIGHT, holding="jalebi box"], [RAJU: SHOUT]
+                    if (isCharacterShorthandKeyword(keyword, argString, existingCharacters)) {
+                        val firstPos = positional.getOrNull(0).orEmpty()
+                        val arrowParts = ARROW_SPLIT_REGEX.split(firstPos).map { it.trim() }.filter { it.isNotEmpty() }
+                        var animArg: String? = null
+                        var dirArg: String? = extractDirectionFromParam(params["to"] ?: params["direction"] ?: params["dir"])
+                        var pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+
+                        if (arrowParts.size >= 2) {
+                            val lhs = arrowParts[0]
+                            val rhs = arrowParts[1]
+                            if (AnimationState.fromScriptName(lhs) != null) animArg = lhs
+                            val rhsVec = parseVec3(rhs)
+                            if (rhsVec != null) pos = rhsVec else dirArg = extractDirectionFromParam(rhs) ?: dirArg
+                            if (animArg == null && AnimationState.fromScriptName(rhs) != null) animArg = rhs
+                        } else if (firstPos.isNotEmpty()) {
+                            val words = firstPos.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                            for (w in words) {
+                                if (animArg == null && AnimationState.fromScriptName(w) != null) animArg = w
+                                else if (dirArg == null && w.uppercase() in DIRECTION_KEYWORDS) dirArg = w.uppercase()
+                            }
+                            if (animArg == null) animArg = firstPos
+                        }
+                        if (dirArg == null) {
+                            dirArg = positional.drop(1).firstNotNullOfOrNull { extractDirectionFromParam(it) }
+                        }
+                        val held = cleanPropValue(params["holding"] ?: params["item"] ?: params["prop"])
+                            ?: extractHeldItemFromPhrase(argString)
+
+                        statements.add(
+                            ScriptStatement.CharacterActionCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                characterName = keyword,
+                                actionName = animArg ?: params["animation"] ?: params["action"] ?: if (pos != null || dirArg != null) "RUN" else null,
                                 expressionName = params["expression"],
                                 audioFileName = pipeAudio ?: params["audio"],
                                 dialogueText = dialogueText,
@@ -402,174 +737,205 @@ object ScriptEngine {
                                 posY = pos?.second,
                                 posZ = pos?.third,
                                 durationSec = parseDurationSeconds(params["duration"]),
-                                startSec = parseDurationSeconds(params["start"])
+                                startSec = parseDurationSeconds(params["start"]),
+                                direction = dirArg,
+                                heldItem = held,
+                                attachToPreviousTake = attachCompanion,
+                                isSilentActionCue = dialogueText == null && pipeAudio == null && params["audio"] == null
+                            )
+                        )
+                    } else if (keyword !in KNOWN_KEYWORDS) {
+                        diagnostics.add(
+                            ScriptDiagnostic(
+                                lineNumber = lineNumber,
+                                severity = DiagnosticSeverity.ERROR,
+                                message = "Unsupported command '$keyword'. Supported: SCENE, CAM, CHAR, CHARACTER, ANIMATION, ACTION, MOVE, EXPRESSION, VFX, SFX, MUSIC, SUBTITLE, WAIT, TRANSITION.",
+                                snippet = trimmed
                             )
                         )
                     }
-
-                    "VFX" -> {
-                        val vfxName = positional.getOrNull(0) ?: params["type"] ?: params["effect"]
-                        if (vfxName.isNullOrBlank()) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "VFX requires an effect name (e.g. DUST, SWEAT, SPEED_LINES, SPARKS).", trimmed))
-                        } else {
-                            statements.add(
-                                ScriptStatement.VfxCmd(
-                                    line = lineNumber,
-                                    raw = trimmed,
-                                    vfxName = vfxName,
-                                    targetName = params["target"] ?: params["character"] ?: positional.getOrNull(1),
-                                    durationSec = parseDurationSeconds(params["duration"]),
-                                    startSec = parseDurationSeconds(params["start"]),
-                                    attachToPreviousTake = attachCompanion
-                                )
-                            )
-                        }
-                    }
-
-                    "SFX" -> {
-                        val file = positional.getOrNull(0) ?: params["audio"] ?: params["file"] ?: params["type"]
-                        if (file.isNullOrBlank()) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SFX requires an audio filename or preset (e.g. WHOOSH, TRAIN_HORN, GASP, THUD).", trimmed))
-                        } else {
-                            statements.add(
-                                ScriptStatement.SfxCmd(
-                                    line = lineNumber,
-                                    raw = trimmed,
-                                    audioFileName = file,
-                                    volume = params["volume"]?.toFloatOrNull(),
-                                    startSec = parseDurationSeconds(params["start"]),
-                                    attachToPreviousTake = attachCompanion
-                                )
-                            )
-                        }
-                    }
-
-                    "MUSIC" -> {
-                        val file = positional.getOrNull(0) ?: params["audio"] ?: params["file"]
-                        if (file.isNullOrBlank()) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "MUSIC requires an audio filename.", trimmed))
-                        } else {
-                            statements.add(
-                                ScriptStatement.MusicCmd(
-                                    line = lineNumber,
-                                    raw = trimmed,
-                                    audioFileName = file,
-                                    volume = params["volume"]?.toFloatOrNull(),
-                                    startSec = parseDurationSeconds(params["start"])
-                                )
-                            )
-                        }
-                    }
-
-                    "SUBTITLE" -> {
-                        val rawSub = dialogueText ?: positional.getOrNull(0)?.trim('"') ?: params["text"]?.trim('"')
-                        if (rawSub.isNullOrBlank()) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SUBTITLE requires text.", trimmed))
-                        } else {
-                            statements.add(
-                                ScriptStatement.SubtitleCmd(
-                                    line = lineNumber,
-                                    raw = trimmed,
-                                    text = rawSub,
-                                    durationSec = parseDurationSeconds(params["duration"]),
-                                    startSec = parseDurationSeconds(params["start"])
-                                )
-                            )
-                        }
-                    }
-
-                    "WAIT" -> {
-                        val dur = parseDurationSeconds(positional.getOrNull(0) ?: params["duration"])
-                        if (dur == null || dur <= 0f) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "WAIT requires a positive duration like 1.5s.", trimmed))
-                        } else {
-                            statements.add(ScriptStatement.WaitCmd(lineNumber, trimmed, dur))
-                        }
-                    }
-
-                    "TRANSITION" -> {
-                        val type = positional.getOrNull(0) ?: "Fade"
-                        statements.add(
-                            ScriptStatement.TransitionCmd(
-                                line = lineNumber,
-                                raw = trimmed,
-                                transitionName = type,
-                                durationSec = parseDurationSeconds(params["duration"])
-                            )
-                        )
-                    }
-
-                    else -> {
-                        if (keyword !in KNOWN_KEYWORDS) {
-                            diagnostics.add(
-                                ScriptDiagnostic(
-                                    lineNumber = lineNumber,
-                                    severity = DiagnosticSeverity.ERROR,
-                                    message = "Unsupported command '$keyword'. Supported: SCENE, CAM, CHARACTER, ANIMATION, ACTION, EXPRESSION, VFX, SFX, MUSIC, SUBTITLE, WAIT, TRANSITION.",
-                                    snippet = trimmed
-                                )
-                            )
-                        }
-                    }
-                }
-            } else {
-                // Character shorthand syntax: [SHERU, confident, position=(1,0,2) | audio: sheru_01.wav]: "Dialogue"
-                // OR standalone locomotion shorthand: [RUN] / [RUN, target=SHERU, position=(4,0,0)] / [WALK]
-                val tokens = splitTopLevel(head, ',').map { it.trim() }.filter { it.isNotEmpty() }
-                val params = parseKeyValues(tokens)
-                val positional = tokens.filter { !it.contains("=") }
-                val firstTok = positional.getOrNull(0)
-                if (firstTok.isNullOrBlank()) {
-                    diagnostics.add(
-                        ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "Expected character name or command inside brackets.", trimmed)
-                    )
-                } else if (firstTok.uppercase() in STANDALONE_LOCOMOTION_TAGS) {
-                    val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
-                    val targetChar = params["target"] ?: params["character"] ?: positional.getOrNull(1) ?: ""
-                    statements.add(
-                        ScriptStatement.CharacterActionCmd(
-                            line = lineNumber,
-                            raw = trimmed,
-                            characterName = targetChar,
-                            actionName = firstTok,
-                            expressionName = params["expression"],
-                            audioFileName = pipeAudio ?: params["audio"],
-                            dialogueText = dialogueText,
-                            posX = pos?.first,
-                            posY = pos?.second,
-                            posZ = pos?.third,
-                            durationSec = parseDurationSeconds(params["duration"]),
-                            startSec = parseDurationSeconds(params["start"])
-                        )
-                    )
-                } else {
-                    val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
-                    statements.add(
-                        ScriptStatement.CharacterActionCmd(
-                            line = lineNumber,
-                            raw = trimmed,
-                            characterName = firstTok,
-                            actionName = positional.getOrNull(1) ?: params["animation"] ?: params["action"],
-                            expressionName = params["expression"],
-                            audioFileName = pipeAudio ?: params["audio"],
-                            dialogueText = dialogueText,
-                            posX = pos?.first,
-                            posY = pos?.second,
-                            posZ = pos?.third,
-                            durationSec = parseDurationSeconds(params["duration"]),
-                            startSec = parseDurationSeconds(params["start"])
-                        )
-                    )
                 }
             }
+        } else {
+            // Character shorthand syntax: [SHERU, confident, position=(1,0,2) | audio: sheru_01.wav]: "Dialogue"
+            // OR standalone locomotion shorthand: [RUN] / [RUN, target=SHERU, position=(4,0,0)] / [WALK]
+            val tokens = splitTopLevel(head, ',').map { it.trim() }.filter { it.isNotEmpty() }
+            val params = parseKeyValues(tokens)
+            val positional = tokens.filter { !it.contains("=") }
+            val firstTok = positional.getOrNull(0)
+            val held = cleanPropValue(params["holding"] ?: params["item"] ?: params["prop"])
+            val dir = extractDirectionFromParam(params["to"] ?: params["direction"] ?: params["dir"])
+
+            if (firstTok.isNullOrBlank()) {
+                diagnostics.add(
+                    ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "Expected character name or command inside brackets.", trimmed)
+                )
+            } else if (firstTok.uppercase() in STANDALONE_LOCOMOTION_TAGS) {
+                val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+                val targetChar = params["target"] ?: params["character"] ?: positional.getOrNull(1) ?: ""
+                statements.add(
+                    ScriptStatement.CharacterActionCmd(
+                        line = lineNumber,
+                        raw = trimmed,
+                        characterName = targetChar,
+                        actionName = firstTok,
+                        expressionName = params["expression"],
+                        audioFileName = pipeAudio ?: params["audio"],
+                        dialogueText = dialogueText,
+                        posX = pos?.first,
+                        posY = pos?.second,
+                        posZ = pos?.third,
+                        durationSec = parseDurationSeconds(params["duration"]),
+                        startSec = parseDurationSeconds(params["start"]),
+                        direction = dir,
+                        heldItem = held,
+                        attachToPreviousTake = attachCompanion,
+                        isSilentActionCue = dialogueText == null && pipeAudio == null && params["audio"] == null
+                    )
+                )
+            } else {
+                val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+                statements.add(
+                    ScriptStatement.CharacterActionCmd(
+                        line = lineNumber,
+                        raw = trimmed,
+                        characterName = firstTok,
+                        actionName = positional.getOrNull(1) ?: params["animation"] ?: params["action"],
+                        expressionName = params["expression"],
+                        audioFileName = pipeAudio ?: params["audio"],
+                        dialogueText = dialogueText,
+                        posX = pos?.first,
+                        posY = pos?.second,
+                        posZ = pos?.third,
+                        durationSec = parseDurationSeconds(params["duration"]),
+                        startSec = parseDurationSeconds(params["start"]),
+                        direction = dir,
+                        heldItem = held,
+                        attachToPreviousTake = attachCompanion,
+                        isSilentActionCue = false
+                    )
+                )
+            }
+        }
+    }
+
+    private fun parseFlexibleActionOrMove(
+        isMoveCommand: Boolean,
+        positional: List<String>,
+        params: Map<String, String>,
+        pipeAudio: String?,
+        dialogueText: String?,
+        attachCompanion: Boolean,
+        lineNumber: Int,
+        trimmed: String,
+        statements: MutableList<ScriptStatement>
+    ) {
+        val firstPos = positional.getOrNull(0).orEmpty()
+        val secondPos = positional.getOrNull(1)
+        var charName = params["target"] ?: params["character"] ?: ""
+        var animArg: String? = params["animation"] ?: params["action"]
+        var pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+        var dir: String? = extractDirectionFromParam(params["to"] ?: params["direction"] ?: params["dir"])
+        var held = cleanPropValue(params["holding"] ?: params["item"] ?: params["prop"])
+
+        val arrowParts = ARROW_SPLIT_REGEX.split(firstPos).map { it.trim() }.filter { it.isNotEmpty() }
+        if (arrowParts.size >= 2) {
+            // [ACTION: CHEEKU -> RUN] or [MOVE: CHEEKU -> RIGHT] or [MOVE: CHEEKU -> (3,0,0)]
+            if (charName.isBlank()) charName = arrowParts[0]
+            val rhs = arrowParts[1]
+            val rhsVec = parseVec3(rhs)
+            if (rhsVec != null) {
+                pos = rhsVec
+            } else {
+                val rhsDir = extractDirectionFromParam(rhs)
+                if (rhsDir != null) {
+                    dir = rhsDir
+                } else {
+                    // RHS could be "RUN" or "RUN RIGHT holding jalebi box"
+                    val rhsWords = rhs.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    for (w in rhsWords) {
+                        if (animArg == null && AnimationState.fromScriptName(w) != null) animArg = w
+                        else if (dir == null && w.uppercase() in DIRECTION_KEYWORDS) dir = w.uppercase()
+                    }
+                    if (animArg == null) animArg = rhs
+                }
+            }
+            if (held == null) held = extractHeldItemFromPhrase(rhs)
+        } else {
+            val firstIsAnim = firstPos.isNotBlank() && AnimationState.fromScriptName(firstPos) != null
+            if (firstIsAnim) {
+                if (animArg == null) animArg = firstPos
+                if (charName.isBlank() && !secondPos.isNullOrBlank()) charName = secondPos
+            } else if (firstPos.contains(' ')) {
+                // Natural phrase inside brackets: [ACTION: CHEEKU RUNS] / [ACTION: CHEEKU RUNS RIGHT holding jalebi box]
+                val words = firstPos.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                val animWordIdx = words.indexOfFirst { AnimationState.fromScriptName(it) != null }
+                if (animWordIdx > 0) {
+                    if (charName.isBlank()) charName = words.take(animWordIdx).joinToString("_")
+                    if (animArg == null) animArg = words[animWordIdx]
+                    val tailPhrase = words.drop(animWordIdx + 1).joinToString(" ")
+                    if (dir == null) dir = extractDirectionFromPhrase(tailPhrase.lowercase())
+                    if (held == null) held = extractHeldItemFromPhrase(tailPhrase)
+                } else {
+                    if (charName.isBlank()) charName = firstPos
+                }
+            } else {
+                if (charName.isBlank()) charName = firstPos
+                if (!secondPos.isNullOrBlank()) {
+                    val secVec = parseVec3(secondPos)
+                    val secDir = extractDirectionFromParam(secondPos)
+                    when {
+                        secVec != null -> pos = secVec
+                        secDir != null -> dir = secDir
+                        animArg == null -> animArg = secondPos
+                    }
+                }
+            }
+        }
+
+        // Check extra positional tokens for directions or animation overrides
+        for (tok in positional.drop(1)) {
+            if (pos == null) parseVec3(tok)?.let { pos = it }
+            if (dir == null) extractDirectionFromParam(tok)?.let { dir = it }
+            if (animArg == null && AnimationState.fromScriptName(tok) != null) animArg = tok
+            if (held == null) extractHeldItemFromPhrase(tok)?.let { held = it }
+        }
+
+        if (isMoveCommand && animArg == null) {
+            val speedHint = params["speed"]?.lowercase()
+            animArg = if (speedHint == "slow" || speedHint == "walk") "WALK" else "RUN"
+        }
+
+        statements.add(
+            ScriptStatement.CharacterActionCmd(
+                line = lineNumber,
+                raw = trimmed,
+                characterName = charName,
+                actionName = animArg,
+                expressionName = params["expression"],
+                audioFileName = pipeAudio ?: params["audio"],
+                dialogueText = dialogueText,
+                posX = pos?.first,
+                posY = pos?.second,
+                posZ = pos?.third,
+                durationSec = parseDurationSeconds(params["duration"]),
+                startSec = parseDurationSeconds(params["start"]),
+                direction = dir,
+                heldItem = held,
+                attachToPreviousTake = attachCompanion,
+                isSilentActionCue = dialogueText == null && pipeAudio == null && params["audio"] == null
+            )
+        )
     }
 
     private fun compileStatements(
         statements: List<ScriptStatement>,
-        characters: List<CharacterProfile>,
+        workingCast: MutableList<CharacterProfile>,
+        newlySpawned: MutableList<CharacterProfile>,
         audioAssets: List<AudioAsset>,
         diagnostics: MutableList<ScriptDiagnostic>,
-        pauseBufferSec: Float
+        pauseBufferSec: Float,
+        autoSpawnMissing: Boolean
     ): List<TimelineEvent> {
         val events = mutableListOf<TimelineEvent>()
         var cursorSec = 0f
@@ -580,11 +946,46 @@ object ScriptEngine {
             return "${prefix}_${eventCounter}"
         }
 
+        // Per-scene active character collector so unused characters from the 100-character pool are hidden/despawned
+        val sceneActiveCharSets = mutableMapOf<Int, LinkedHashSet<String>>()
+        val charCurrentPos = mutableMapOf<String, Pair<Float, Float>>()
+        workingCast.forEach { charCurrentPos[it.name.lowercase()] = it.x to it.z }
+
+        var lastSceneIdx: Int? = null
+        var lastCamIdx: Int? = null
+        var lastPendingVfxIdx: Int? = null
+        val pendingConcurrentEventIndices = mutableListOf<Int>()
+        var lastTakeStartSec = 0f
+        var lastTakeDurationSec = 1.6f
+        var lastActiveCharacterName: String? = workingCast.firstOrNull()?.name
+
+        fun recordInActiveScene(charName: String) {
+            val sceneIdx = lastSceneIdx ?: return
+            sceneActiveCharSets.getOrPut(sceneIdx) { linkedSetOf() }.add(charName)
+        }
+
         fun resolveCharacter(name: String): CharacterProfile? {
-            val n = name.trim().lowercase()
-            return characters.firstOrNull {
-                it.name.lowercase() == n || (it.alias.isNotBlank() && it.alias.lowercase() == n)
+            val trimmedName = name.trim()
+            if (trimmedName.isEmpty()) return null
+            CharacterRegistry.matchExisting(trimmedName, workingCast)?.let { return it }
+            if (!autoSpawnMissing) return null
+
+            val regEntry = CharacterRegistry.lookup(trimmedName)
+            val anchor = CharacterRegistry.nextNonOverlappingAnchor(
+                existing = workingCast,
+                preferredRig = regEntry?.rigType ?: RigType.HUMANOID_R15
+            )
+            val (profile, created) = CharacterRegistry.resolveOrCreateProfile(
+                rawName = trimmedName,
+                existingCast = workingCast,
+                anchor = anchor
+            )
+            if (created) {
+                workingCast.add(profile)
+                newlySpawned.add(profile)
+                charCurrentPos[profile.name.lowercase()] = profile.x to profile.z
             }
+            return profile
         }
 
         fun resolveAudio(fileName: String): AudioAsset? {
@@ -597,15 +998,7 @@ object ScriptEngine {
             }
         }
 
-        // Track last scene/camera/VFX/take events so durations and companion tags sync cleanly
-        var lastSceneIdx: Int? = null
-        var lastCamIdx: Int? = null
-        var lastPendingVfxIdx: Int? = null
-        var lastTakeStartSec = 0f
-        var lastTakeDurationSec = 1.6f
-        var lastActiveCharacterName: String? = characters.firstOrNull()?.name
-
-        for (stmt in statements) {
+        for ((stmtIndex, stmt) in statements.withIndex()) {
             when (stmt) {
                 is ScriptStatement.SceneCmd -> {
                     val start = stmt.startSec ?: cursorSec
@@ -654,6 +1047,76 @@ object ScriptEngine {
                         )
                     )
                     lastSceneIdx = events.lastIndex
+                    sceneActiveCharSets[events.lastIndex] = linkedSetOf()
+                }
+
+                is ScriptStatement.CharSpawnCmd -> {
+                    for (rawName in stmt.characterNames) {
+                        val character = resolveCharacter(rawName)
+                        if (character == null) {
+                            diagnostics.add(
+                                ScriptDiagnostic(
+                                    stmt.line,
+                                    DiagnosticSeverity.ERROR,
+                                    "Unknown character '$rawName'. Add this character in the Character Library first.",
+                                    stmt.raw
+                                )
+                            )
+                            continue
+                        }
+                        recordInActiveScene(character.name)
+                        if (stmt.posX != null || stmt.posZ != null || stmt.heldItem != null) {
+                            val nx = stmt.posX ?: charCurrentPos[character.name.lowercase()]?.first ?: character.x
+                            val ny = stmt.posY ?: character.y
+                            val nz = stmt.posZ ?: charCurrentPos[character.name.lowercase()]?.second ?: character.z
+                            charCurrentPos[character.name.lowercase()] = nx to nz
+                            val hasPriorCharEvent = events.any {
+                                it.trackType == TrackType.CHARACTER && it.characterName.equals(character.name, ignoreCase = true)
+                            }
+                            if (cursorSec <= 0.01f && !hasPriorCharEvent) {
+                                val castIdx = workingCast.indexOfFirst { it.id == character.id }
+                                if (castIdx >= 0) {
+                                    workingCast[castIdx] = workingCast[castIdx].copy(x = nx, y = ny, z = nz)
+                                }
+                                if (stmt.heldItem != null) {
+                                    events.add(
+                                        TimelineEvent(
+                                            id = nextId("char"),
+                                            trackType = TrackType.CHARACTER,
+                                            label = "${character.name}: Prop",
+                                            startTimeSec = 0f,
+                                            durationSec = 0.01f,
+                                            characterName = character.name,
+                                            animation = character.defaultAnimation,
+                                            targetX = nx,
+                                            targetY = ny,
+                                            targetZ = nz,
+                                            heldItem = stmt.heldItem,
+                                            sourceLine = stmt.line
+                                        )
+                                    )
+                                }
+                            } else {
+                                val snapStart = (cursorSec - 0.01f).coerceAtLeast(0f)
+                                events.add(
+                                    TimelineEvent(
+                                        id = nextId("char"),
+                                        trackType = TrackType.CHARACTER,
+                                        label = "${character.name}: Spawn",
+                                        startTimeSec = snapStart,
+                                        durationSec = 0.01f,
+                                        characterName = character.name,
+                                        animation = character.defaultAnimation,
+                                        targetX = stmt.posX,
+                                        targetY = stmt.posY,
+                                        targetZ = stmt.posZ,
+                                        heldItem = stmt.heldItem,
+                                        sourceLine = stmt.line
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
 
                 is ScriptStatement.CameraCmd -> {
@@ -684,6 +1147,8 @@ object ScriptEngine {
                                     stmt.raw
                                 )
                             )
+                        } else {
+                            recordInActiveScene(resolved.name)
                         }
                         resolved?.name ?: target
                     }
@@ -711,7 +1176,6 @@ object ScriptEngine {
                 }
 
                 is ScriptStatement.CharacterActionCmd -> {
-                    val start = stmt.startSec ?: cursorSec
                     val effectiveCharQuery = stmt.characterName.ifBlank { lastActiveCharacterName.orEmpty() }
                     val character = resolveCharacter(effectiveCharQuery)
                     if (character == null) {
@@ -725,7 +1189,10 @@ object ScriptEngine {
                         )
                         continue
                     }
-                    lastActiveCharacterName = character.name
+                    recordInActiveScene(character.name)
+                    if (!stmt.attachToPreviousTake) {
+                        lastActiveCharacterName = character.name
+                    }
 
                     var animation: AnimationState? = null
                     if (!stmt.actionName.isNullOrBlank()) {
@@ -763,16 +1230,63 @@ object ScriptEngine {
                         }
                     }
 
-                    // Audio-driven zero-drift timing: when an audio take is resolved, lock strictly to its
-                    // exact trimmed millisecond duration instead of word-count estimates or generic timers.
+                    val hasSpeechTake = resolvedAudio != null || !stmt.dialogueText.isNullOrBlank()
+                    val isSilentBgAction = stmt.isSilentActionCue && !hasSpeechTake
+
+                    // Determine start timestamp: companion actions on same line or "meanwhile" overlap lastTakeStartSec
+                    val start = when {
+                        stmt.startSec != null -> stmt.startSec
+                        stmt.attachToPreviousTake -> lastTakeStartSec
+                        else -> cursorSec
+                    }
+
+                    // Resolve movement translation coordinates so movement + limb cycle ALWAYS run together!
+                    val curPos = charCurrentPos[character.name.lowercase()] ?: (character.x to character.z)
+                    var resolvedPosX = stmt.posX
+                    var resolvedPosZ = stmt.posZ
+
+                    if (resolvedPosX == null && resolvedPosZ == null) {
+                        val dirKey = stmt.direction?.uppercase()
+                        if (dirKey != null) {
+                            val (dx, dz) = resolveDirectionDestination(curPos.first, curPos.second, dirKey)
+                            resolvedPosX = dx
+                            resolvedPosZ = dz
+                        } else if (isSilentBgAction && (animation == AnimationState.RUN || animation == AnimationState.WALK)) {
+                            // Never play a silent [ACTION: CHEEKU -> RUN] frozen in place: translate across the street!
+                            val strideDist = if (animation == AnimationState.RUN) 4.6f else 2.4f
+                            val dirSign = if (curPos.first <= 0.25f) 1f else -1f
+                            resolvedPosX = (curPos.first + dirSign * strideDist).coerceIn(-4.2f, 4.2f)
+                            resolvedPosZ = curPos.second
+                        }
+                    }
+
+                    // If coordinates translate without an explicit animation, auto-bind WALK or RUN
+                    val displacement = if (resolvedPosX != null || resolvedPosZ != null) {
+                        hypot((resolvedPosX ?: curPos.first) - curPos.first, (resolvedPosZ ?: curPos.second) - curPos.second)
+                    } else 0f
+
                     val takeDuration = when {
                         resolvedAudio != null -> resolvedAudio.effectiveDurationSec
                         stmt.durationSec != null -> stmt.durationSec
+                        stmt.attachToPreviousTake -> lastTakeDurationSec
                         stmt.dialogueText != null -> (1.6f + stmt.dialogueText.length * 0.055f).coerceIn(1.8f, 6.5f)
-                        stmt.posX != null || stmt.posZ != null -> 1.8f
+                        displacement > 0.1f -> {
+                            val desiredSpeed = if (animation == AnimationState.WALK) 1.35f else 2.75f
+                            (displacement / desiredSpeed).coerceIn(1.4f, 3.2f)
+                        }
+                        animation == AnimationState.JUMP || animation == AnimationState.SNATCH -> 1.15f
                         else -> 1.2f
                     }
-                    val hasSpeechTake = resolvedAudio != null || !stmt.dialogueText.isNullOrBlank()
+
+                    if (animation == null && displacement > 0.1f) {
+                        val avgSpeed = displacement / takeDuration.coerceAtLeast(0.1f)
+                        animation = if (avgSpeed > 1.85f) AnimationState.RUN else AnimationState.WALK
+                    }
+
+                    if (resolvedPosX != null || resolvedPosZ != null) {
+                        charCurrentPos[character.name.lowercase()] = (resolvedPosX ?: curPos.first) to (resolvedPosZ ?: curPos.second)
+                    }
+
                     val stepPause = if (hasSpeechTake) pauseBufferSec else 0f
 
                     // Lock preceding camera cut at this take's start timestamp directly to the exact
@@ -783,6 +1297,17 @@ object ScriptEngine {
                             val lockedCamDur = takeDuration + stepPause
                             events[lastCamIdx] = camEv.copy(durationSec = lockedCamDur)
                         }
+                    }
+
+                    // Lock any pending concurrent silent-character actions queued right before this dialogue take
+                    if (hasSpeechTake && pendingConcurrentEventIndices.isNotEmpty()) {
+                        for (cIdx in pendingConcurrentEventIndices) {
+                            val bgEv = events[cIdx]
+                            if (abs(bgEv.startTimeSec - start) <= 0.05f && !bgEv.characterName.equals(character.name, ignoreCase = true)) {
+                                events[cIdx] = bgEv.copy(durationSec = takeDuration)
+                            }
+                        }
+                        pendingConcurrentEventIndices.clear()
                     }
 
                     // Lock preceding [VFX: ...] tag at this take's start timestamp to the take duration
@@ -797,22 +1322,26 @@ object ScriptEngine {
                         lastPendingVfxIdx = null
                     }
 
+                    val finalAnim = animation ?: character.defaultAnimation
+                    val propSuffix = stmt.heldItem?.let { " [$it]" } ?: ""
                     events.add(
                         TimelineEvent(
                             id = nextId("char"),
                             trackType = TrackType.CHARACTER,
-                            label = "${character.name}: ${(animation ?: character.defaultAnimation).displayName}",
+                            label = "${character.name}: ${finalAnim.displayName}$propSuffix",
                             startTimeSec = start,
                             durationSec = takeDuration,
                             characterName = character.name,
-                            animation = animation ?: character.defaultAnimation,
+                            animation = finalAnim,
                             expression = expression,
-                            targetX = stmt.posX,
+                            targetX = resolvedPosX,
                             targetY = stmt.posY,
-                            targetZ = stmt.posZ,
+                            targetZ = resolvedPosZ,
+                            heldItem = stmt.heldItem,
                             sourceLine = stmt.line
                         )
                     )
+                    val addedCharEventIdx = events.lastIndex
 
                     if (!stmt.audioFileName.isNullOrBlank()) {
                         events.add(
@@ -850,18 +1379,31 @@ object ScriptEngine {
                         }
                     }
 
-                    lastTakeStartSec = start
-                    lastTakeDurationSec = takeDuration
+                    // If a silent background action precedes another character's dialogue without an explicit duration/start,
+                    // let it run concurrently with that dialogue so e.g. CHEEKU runs while RAJU shouts!
+                    val overlapsUpcomingDialogue = isSilentBgAction &&
+                        !stmt.attachToPreviousTake &&
+                        stmt.startSec == null &&
+                        stmt.durationSec == null &&
+                        hasUpcomingOtherCharacterDialogue(statements, stmtIndex, character.name, workingCast)
 
-                    // Advance cursor sequentially by exact audio duration + configurable pause buffer
-                    val isExplicitMovement = (stmt.posX != null || stmt.posZ != null) &&
-                        (animation == AnimationState.WALK || animation == AnimationState.RUN)
-                    val shouldAdvance = stmt.dialogueText != null ||
-                        stmt.audioFileName != null ||
-                        stmt.durationSec != null ||
-                        isExplicitMovement
-                    if (shouldAdvance && stmt.startSec == null) {
-                        cursorSec = start + takeDuration + stepPause
+                    if (overlapsUpcomingDialogue) {
+                        pendingConcurrentEventIndices.add(addedCharEventIdx)
+                    } else if (!stmt.attachToPreviousTake) {
+                        lastTakeStartSec = start
+                        lastTakeDurationSec = takeDuration
+
+                        // Advance cursor sequentially by exact audio duration + configurable pause buffer
+                        val isExplicitMovement = (resolvedPosX != null || resolvedPosZ != null) &&
+                            (finalAnim == AnimationState.WALK || finalAnim == AnimationState.RUN ||
+                                finalAnim == AnimationState.JUMP || finalAnim == AnimationState.SNATCH)
+                        val shouldAdvance = stmt.dialogueText != null ||
+                            stmt.audioFileName != null ||
+                            stmt.durationSec != null ||
+                            isExplicitMovement
+                        if (shouldAdvance && stmt.startSec == null) {
+                            cursorSec = start + takeDuration + stepPause
+                        }
                     }
                 }
 
@@ -880,6 +1422,7 @@ object ScriptEngine {
                     }
                     val targetChar = stmt.targetName?.let { resolveCharacter(it)?.name ?: it }
                         ?: lastActiveCharacterName
+                    if (targetChar != null) recordInActiveScene(targetChar)
                     val start = stmt.startSec ?: if (stmt.attachToPreviousTake) lastTakeStartSec else cursorSec
                     val dur = stmt.durationSec ?: if (stmt.attachToPreviousTake) lastTakeDurationSec else 1.8f
                     events.add(
@@ -1002,6 +1545,13 @@ object ScriptEngine {
             }
         }
 
+        // Attach collected per-scene active character sets onto each TrackType.SCENE event
+        for ((sceneIdx, activeChars) in sceneActiveCharSets) {
+            if (sceneIdx in events.indices && activeChars.isNotEmpty()) {
+                events[sceneIdx] = events[sceneIdx].copy(sceneCharacters = activeChars.toList())
+            }
+        }
+
         val totalEnd = (events.maxOfOrNull { it.endTimeSec } ?: cursorSec).coerceAtLeast(cursorSec).coerceAtLeast(4f)
         // Extend trailing scene, camera, and music tracks cleanly to totalEnd
         lastSceneIdx?.let { idx ->
@@ -1021,14 +1571,83 @@ object ScriptEngine {
         return events
     }
 
+    private fun hasUpcomingOtherCharacterDialogue(
+        statements: List<ScriptStatement>,
+        currentIndex: Int,
+        actorName: String,
+        cast: List<CharacterProfile>
+    ): Boolean {
+        for (i in (currentIndex + 1) until minOf(statements.size, currentIndex + 5)) {
+            when (val next = statements[i]) {
+                is ScriptStatement.SceneCmd,
+                is ScriptStatement.WaitCmd,
+                is ScriptStatement.TransitionCmd -> return false
+                is ScriptStatement.CharacterActionCmd -> {
+                    val hasSpeech = !next.dialogueText.isNullOrBlank() || !next.audioFileName.isNullOrBlank()
+                    if (hasSpeech) {
+                        val nextResolved = CharacterRegistry.matchExisting(next.characterName, cast)?.name ?: next.characterName
+                        return !nextResolved.equals(actorName, ignoreCase = true)
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return false
+    }
+
+    private fun resolveDirectionDestination(curX: Float, curZ: Float, dirKey: String): Pair<Float, Float> {
+        return when (dirKey) {
+            "RIGHT", "STAGE_RIGHT" -> maxOf(curX + 4.4f, 3.2f).coerceAtMost(4.8f) to curZ
+            "LEFT", "STAGE_LEFT" -> minOf(curX - 4.4f, -3.2f).coerceAtLeast(-4.8f) to curZ
+            "CENTER", "CENTRE" -> 0f to 0.35f
+            "FORWARD" -> curX to (curZ + 2.4f).coerceAtMost(3.4f)
+            "BACK", "AWAY" -> curX to (curZ - 2.8f).coerceAtLeast(-3.6f)
+            "ACROSS" -> {
+                val targetX = if (curX <= 0f) maxOf(curX + 5.2f, 3.4f) else minOf(curX - 5.2f, -3.4f)
+                targetX.coerceIn(-4.8f, 4.8f) to curZ
+            }
+            else -> (curX + 4.0f).coerceIn(-4.5f, 4.5f) to curZ
+        }
+    }
+
+    private fun extractDirectionFromParam(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val upper = raw.trim().uppercase().replace("-", "_").replace(" ", "_")
+        return if (upper in DIRECTION_KEYWORDS) upper else null
+    }
+
+    private fun extractDirectionFromPhrase(lower: String): String? {
+        return when {
+            Regex("""\b(to the right|towards? right|right)\b""").containsMatchIn(lower) -> "RIGHT"
+            Regex("""\b(to the left|towards? left|left)\b""").containsMatchIn(lower) -> "LEFT"
+            Regex("""\b(across|street|road|crosses)\b""").containsMatchIn(lower) -> "ACROSS"
+            Regex("""\b(center|centre|middle)\b""").containsMatchIn(lower) -> "CENTER"
+            Regex("""\b(forward|ahead)\b""").containsMatchIn(lower) -> "FORWARD"
+            Regex("""\b(away|back)\b""").containsMatchIn(lower) -> "AWAY"
+            else -> null
+        }
+    }
+
+    private fun extractHeldItemFromPhrase(text: String): String? {
+        val m = HOLDING_PHRASE_REGEX.find(text) ?: return null
+        return cleanPropValue(m.groupValues[1])
+    }
+
+    private fun cleanPropValue(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val cleaned = raw.trim().trim('"', '\'').trim()
+        if (cleaned.equals("none", ignoreCase = true) || cleaned.equals("nothing", ignoreCase = true)) return null
+        return cleaned.ifBlank { null }
+    }
+
     private fun inferExpressionFromAnimation(anim: AnimationState?): FacialExpression? {
         return when (anim) {
-            AnimationState.HAPPY, AnimationState.WAVING, AnimationState.CELEBRATE -> FacialExpression.HAPPY
+            AnimationState.HAPPY, AnimationState.WAVING, AnimationState.CELEBRATE, AnimationState.JUMP -> FacialExpression.HAPPY
             AnimationState.ANGRY -> FacialExpression.ANGRY
             AnimationState.SAD -> FacialExpression.SAD
             AnimationState.SHOCKED -> FacialExpression.SHOCKED
             AnimationState.CONFUSED, AnimationState.THINKING -> FacialExpression.CONFUSED
-            AnimationState.CONFIDENT -> FacialExpression.CONFIDENT
+            AnimationState.CONFIDENT, AnimationState.SNATCH -> FacialExpression.CONFIDENT
             else -> null
         }
     }
@@ -1101,13 +1720,17 @@ object ScriptEngine {
 
     private fun findCommandColon(head: String): Int {
         var parenDepth = 0
+        var inQuotes = false
         for (i in head.indices) {
             val c = head[i]
-            if (c == '(') parenDepth++
-            else if (c == ')') parenDepth--
-            else if (c == ':' && parenDepth == 0) {
-                val prefix = head.substring(0, i).trim()
-                if (!prefix.contains(',') && !prefix.contains(' ')) return i
+            if (c == '"') inQuotes = !inQuotes
+            else if (!inQuotes) {
+                if (c == '(') parenDepth++
+                else if (c == ')') parenDepth--
+                else if (c == ':' && parenDepth == 0) {
+                    val prefix = head.substring(0, i).trim()
+                    if (!prefix.contains(',') && !prefix.contains(' ')) return i
+                }
             }
         }
         return -1
@@ -1147,7 +1770,7 @@ object ScriptEngine {
         val map = mutableMapOf<String, String>()
         for (token in tokens) {
             val eq = token.indexOf('=')
-            if (eq > 0) {
+            if (eq > 0 && (eq + 1 >= token.length || token[eq + 1] != '>')) {
                 val k = token.substring(0, eq).trim().lowercase()
                 val v = token.substring(eq + 1).trim()
                 map[k] = v

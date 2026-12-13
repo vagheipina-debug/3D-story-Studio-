@@ -223,6 +223,33 @@ enum class CharacterSpecies(val displayName: String, val isAnimal: Boolean = tru
     TURTLE("Turtle")
 }
 
+enum class RigType(val id: String, val displayName: String) {
+    HUMANOID_R15("humanoid_r15", "Humanoid R15"),
+    MONKEY("monkey", "Monkey"),
+    QUADRUPED("quadruped", "Quadruped"),
+    BIRD("bird", "Bird"),
+    VEHICLE("vehicle", "Vehicle");
+
+    companion object {
+        fun fromSpecies(species: CharacterSpecies): RigType = when (species) {
+            CharacterSpecies.HUMAN -> HUMANOID_R15
+            CharacterSpecies.MONKEY -> MONKEY
+            CharacterSpecies.DUCK,
+            CharacterSpecies.CHICKEN,
+            CharacterSpecies.EAGLE,
+            CharacterSpecies.PENGUIN,
+            CharacterSpecies.OWL -> BIRD
+            else -> QUADRUPED
+        }
+
+        fun fromId(raw: String?): RigType? {
+            if (raw.isNullOrBlank()) return null
+            val n = raw.trim().lowercase().replace("-", "_").replace(" ", "_")
+            return entries.firstOrNull { it.id == n || it.name.lowercase() == n }
+        }
+    }
+}
+
 enum class HeadProportionPreset(val displayName: String, val headScale: Float) {
     STANDARD("Stylized", 1.10f),
     CARTOON_BIG("Cartoon Big", 1.28f),
@@ -278,9 +305,11 @@ enum class AnimationEasing(val displayName: String) {
 }
 
 enum class AnimationState(val displayName: String, val scriptAliases: List<String>) {
-    IDLE("Idle", listOf("idle", "wait")),
-    WALK("Walk", listOf("walk", "walking")),
-    RUN("Run", listOf("run", "running", "sprint")),
+    IDLE("Idle", listOf("idle", "wait", "stop")),
+    WALK("Walk", listOf("walk", "walking", "walks", "stroll", "strolling")),
+    RUN("Run", listOf("run", "running", "runs", "sprint", "sprinting", "sprints", "dash", "dashing", "flee", "fleeing", "flees", "chase", "chasing")),
+    JUMP("Jump", listOf("jump", "jumping", "jumps", "leap", "leaping", "leaps", "hop", "hopping", "bound")),
+    SNATCH("Snatch", listOf("snatch", "snatching", "snatches", "grab", "grabbing", "grabs", "steal", "stealing", "steals", "swipe")),
     TALK("Talk", listOf("talk", "talking", "speak", "speaking")),
     WAVING("Wave", listOf("waving", "wave", "greet")),
     POINTING("Point", listOf("pointing", "point")),
@@ -293,7 +322,7 @@ enum class AnimationState(val displayName: String, val scriptAliases: List<Strin
     CELEBRATE("Celebrate", listOf("celebrate", "cheer", "victory")),
     LOOK_LEFT("Look Left", listOf("look left", "look_left")),
     LOOK_RIGHT("Look Right", listOf("look right", "look_right")),
-    ANGRY("Angry", listOf("angry", "mad", "furious", "rage")),
+    ANGRY("Angry", listOf("angry", "mad", "furious", "rage", "shout", "shouting", "shouts", "yell", "yelling", "yells")),
     CONFUSED("Confused", listOf("confused", "puzzled")),
     CONFIDENT("Confident", listOf("confident", "boss", "proud", "heroic"));
 
@@ -396,6 +425,8 @@ data class CharacterProfile(
     val alias: String = "",
     val presetType: CharacterPresetType = CharacterPresetType.CUSTOM,
     val species: CharacterSpecies = CharacterSpecies.HUMAN,
+    val rigType: RigType = RigType.HUMANOID_R15,
+    val aliases: List<String> = emptyList(),
     val x: Float = 0f,
     val y: Float = 0f,
     val z: Float = 0f,
@@ -421,7 +452,14 @@ data class CharacterProfile(
     val expression: FacialExpression = FacialExpression.NEUTRAL,
     val voiceProfile: CharacterVoiceProfile = CharacterVoiceProfile(),
     val visible: Boolean = true
-)
+) {
+    val resolvedRigType: RigType
+        get() = if (rigType == RigType.HUMANOID_R15 && species != CharacterSpecies.HUMAN) {
+            RigType.fromSpecies(species)
+        } else {
+            rigType
+        }
+}
 
 // --- Cinematic Camera System ---
 
@@ -559,6 +597,8 @@ data class TimelineEvent(
     val vfxType: VfxType? = null,
     val sfxPreset: String? = null,
     val transitionType: TransitionType? = null,
+    val heldItem: String? = null,
+    val sceneCharacters: List<String> = emptyList(),
     val volume: Float = 1f,
     val sourceLine: Int = 0
 ) {

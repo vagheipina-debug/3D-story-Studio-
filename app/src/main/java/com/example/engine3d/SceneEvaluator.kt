@@ -12,6 +12,7 @@ import com.example.model.FacialExpression
 import com.example.model.LightingConfig
 import com.example.model.LightingPreset
 import com.example.model.PreviewQuality
+import com.example.model.RigType
 import com.example.model.SceneColorPalette
 import com.example.model.SceneProp
 import com.example.model.StoryProject
@@ -46,7 +47,14 @@ data class CharacterPose(
     val rightArmPitch: Float = 0f,
     val rightArmRoll: Float = -6f,
     val leftLegPitch: Float = 0f,
-    val rightLegPitch: Float = 0f
+    val rightLegPitch: Float = 0f,
+    // Multi-rig procedural channels (monkey tail/scratch, bird wings, jump/snatch arc, vehicle wheels)
+    val tailWag: Float = 0f,
+    val tailPitch: Float = 0f,
+    val wingFlap: Float = 0f,
+    val jumpArcY: Float = 0f,
+    val headScratch: Float = 0f,
+    val wheelSpinDeg: Float = 0f
 )
 
 data class CharacterKinematics(
@@ -69,9 +77,11 @@ data class CharacterKinematics(
     val activeIntensity: Float,
     val holdPose: Boolean,
     val localPoseTime: Float,
+    val actionProgress: Float,
     val prevAnim: AnimationState,
     val rawActiveAnim: AnimationState,
-    val animBlend: Float
+    val animBlend: Float,
+    val heldItem: String? = null
 )
 
 data class EvaluatedCharacter(
@@ -89,7 +99,9 @@ data class EvaluatedCharacter(
     val velZ: Float = 0f,
     val stridePhase: Float = 0f,
     val isWalking: Boolean = false,
-    val isRunning: Boolean = false
+    val isRunning: Boolean = false,
+    val rigType: RigType = profile.resolvedRigType,
+    val heldItem: String? = null
 )
 
 data class EvaluatedCamera(
@@ -185,8 +197,15 @@ object SceneEvaluator {
             }
         } else null
 
-        // 3. Evaluate Characters (positions, eased animations, hold poses, intensity, expressions, strict active-speaker lip-sync)
-        val rawEvaluatedChars = project.characters.filter { it.visible }.map { char ->
+        // 3. Per-Scene Auto-Spawn & Despawn Visibility Filter:
+        // Only render characters referenced in the active [SCENE: ...] block (when sceneCharacters is populated)
+        // so unused characters from the 100-character pool never stand frozen in the background.
+        val activeSceneSet = activeScene?.sceneCharacters?.takeIf { it.isNotEmpty() }
+            ?.map { it.lowercase() }?.toSet()
+        val sceneVisibleProfiles = project.characters.filter { char ->
+            char.visible && (activeSceneSet == null || char.name.lowercase() in activeSceneSet)
+        }
+        val rawEvaluatedChars = sceneVisibleProfiles.map { char ->
             evaluateCharacter(project, char, timeSec, audioEngine, activeDialogue)
         }
 
@@ -246,6 +265,20 @@ object SceneEvaluator {
             showGrid = showGrid,
             shadowsEnabled = project.shadowsEnabled
         )
+    }
+
+    /**
+     * Returns whether [charName] is spawned/active in the scene at [timeSec].
+     * Used by ProceduralSfxEngine so hidden/despawned pool characters never trigger footsteps.
+     */
+    fun isCharacterActiveInScene(project: StoryProject, charName: String, timeSec: Float): Boolean {
+        val sceneEvents = project.timelineEvents
+            .filter { it.trackType == TrackType.SCENE }
+            .sortedBy { it.startTimeSec }
+        val activeScene = sceneEvents.lastOrNull { it.startTimeSec <= timeSec } ?: sceneEvents.firstOrNull()
+        val activeNames = activeScene?.sceneCharacters
+        if (activeNames.isNullOrEmpty()) return true
+        return activeNames.any { it.equals(charName, ignoreCase = true) }
     }
 
     private fun applyTurnToSpeaker(
@@ -343,16 +376,21 @@ object SceneEvaluator {
         var activeIntensity = 1.0f
         var holdPose = false
         var localPoseTime = timeSec
+        var actionProgress = 0f
         var activeEvent: TimelineEvent? = null
         var lastCompletedAnim: AnimationState? = null
         var lastLocomotionEndSec = -10f
         var lastLocomotionAnim: AnimationState? = null
         var moveElapsedSec = 0f
         var activeHasPosDisplacement = false
+        var heldItem: String? = null
 
         for (ev in charEvents) {
             if (timeSec < ev.startTimeSec) break
             val hasPos = ev.targetX != null || ev.targetY != null || ev.targetZ != null
+            if (ev.heldItem != null) {
+                heldItem = ev.heldItem
+            }
             if (timeSec >= ev.endTimeSec) {
                 var movedDistSq = 0f
                 if (hasPos) {
@@ -369,12 +407,17 @@ object SceneEvaluator {
                 }
                 val completedAnim = ev.animation ?: activeAnim
                 lastCompletedAnim = completedAnim
-                if (completedAnim == AnimationState.WALK || completedAnim == AnimationState.RUN || movedDistSq > 0.0025f) {
+                if (completedAnim == AnimationState.WALK || completedAnim == AnimationState.RUN ||
+                    completedAnim == AnimationState.JUMP || completedAnim == AnimationState.SNATCH ||
+                    movedDistSq > 0.0025f
+                ) {
                     lastLocomotionEndSec = ev.endTimeSec
                     lastLocomotionAnim = if (completedAnim == AnimationState.RUN ||
                         (movedDistSq > 0.0025f && sqrtDist(movedDistSq) / ev.durationSec.coerceAtLeast(0.1f) > WALK_SPEED_THRESHOLD)
                     ) {
                         AnimationState.RUN
+                    } else if (completedAnim == AnimationState.JUMP || completedAnim == AnimationState.SNATCH) {
+                        completedAnim
                     } else {
                         AnimationState.WALK
                     }
@@ -385,6 +428,7 @@ object SceneEvaluator {
                 activeEasing = ev.easing
                 activeIntensity = ev.movementIntensity
                 holdPose = ev.holdPose || ev.easing == AnimationEasing.HOLD
+                actionProgress = 1f
                 animBlend = 1f
             } else {
                 activeEvent = ev
@@ -420,6 +464,7 @@ object SceneEvaluator {
                 activeIntensity = ev.movementIntensity.coerceIn(0.25f, 2.0f)
                 holdPose = ev.holdPose || ev.easing == AnimationEasing.HOLD
                 localPoseTime = elapsed
+                actionProgress = u
                 moveElapsedSec = elapsed
                 val blendDur = if (ev.easing == AnimationEasing.SNAPPY_CARTOON) 0.16f else 0.24f
                 animBlend = (elapsed / blendDur).coerceIn(0f, 1f)
@@ -442,39 +487,45 @@ object SceneEvaluator {
             Triple(0f, 0f, 0f)
         }
 
-        // Velocity-driven locomotion state resolution:
-        // - speed > walkThreshold (or explicit active [ACTION: RUN] / [RUN] take) -> RUN
-        // - 0 < speed <= walkThreshold (or explicit active in-place WALK take) -> WALK
-        // - speed == 0 (arrived or stationary) -> neither walking nor running
+        // Velocity-driven locomotion state resolution (preserving explicit JUMP / SNATCH leaps)
         val explicitRunActive = activeEvent != null && activeEvent.animation == AnimationState.RUN
         val explicitWalkActive = activeEvent != null && activeEvent.animation == AnimationState.WALK
+        val explicitLeapActive = activeEvent != null &&
+            (activeEvent.animation == AnimationState.JUMP || activeEvent.animation == AnimationState.SNATCH)
         val isMoving = horizontalSpeed > STOP_SPEED_EPSILON
 
         val isRunning = when {
+            explicitLeapActive -> false
             isMoving && (horizontalSpeed > WALK_SPEED_THRESHOLD || explicitRunActive) -> true
             !activeHasPosDisplacement && explicitRunActive -> true
             else -> false
         }
         val isWalking = when {
-            isRunning -> false
+            explicitLeapActive || isRunning -> false
             isMoving -> true
             !activeHasPosDisplacement && explicitWalkActive -> true
             else -> false
         }
 
         val speedMult = char.animationSpeed.coerceIn(0.3f, 2.5f)
+        val rigCadenceBoost = when (char.resolvedRigType) {
+            RigType.MONKEY -> 1.18f
+            RigType.BIRD -> 1.25f
+            RigType.QUADRUPED -> 1.10f
+            else -> 1.0f
+        }
         val stridePhase = when {
             isRunning -> {
                 val effectiveRunSpeed = if (isMoving) horizontalSpeed else 2.8f
                 val runFreq = (10.6f + (effectiveRunSpeed - WALK_SPEED_THRESHOLD).coerceAtLeast(0f) * 1.15f)
                     .coerceIn(10.6f, 15.8f)
-                moveElapsedSec * runFreq * speedMult
+                moveElapsedSec * runFreq * speedMult * rigCadenceBoost
             }
             isWalking -> {
                 val effectiveWalkSpeed = if (isMoving) horizontalSpeed else 1.25f
                 val walkRatio = (effectiveWalkSpeed / WALK_SPEED_THRESHOLD).coerceIn(0.35f, 1.15f)
                 val walkFreq = 4.6f + walkRatio * 3.2f
-                moveElapsedSec * walkFreq * speedMult
+                moveElapsedSec * walkFreq * speedMult * rigCadenceBoost
             }
             else -> 0f
         }
@@ -499,9 +550,11 @@ object SceneEvaluator {
             activeIntensity = activeIntensity,
             holdPose = holdPose,
             localPoseTime = localPoseTime,
+            actionProgress = actionProgress,
             prevAnim = prevAnim,
             rawActiveAnim = activeAnim,
-            animBlend = animBlend
+            animBlend = animBlend,
+            heldItem = heldItem
         )
     }
 
@@ -517,6 +570,7 @@ object SceneEvaluator {
             .sortedBy { it.startTimeSec }
 
         val kin = sampleCharacterKinematics(char, charEvents, timeSec)
+        val rigType = char.resolvedRigType
 
         val mouthOpen = if (activeDialogue != null) {
             // Strict active-speaker RMS + WordBoundary lip-sync: only the active speaker's mouth moves
@@ -542,14 +596,15 @@ object SceneEvaluator {
 
         // Velocity-driven animation selection:
         // - Running / Walking actively driven by movement velocity
-        // - On arrival (speed == 0 after WALK/RUN event ends), smoothly blend back to IDLE (or TALK if speaking)
+        // - On arrival (speed == 0 after WALK/RUN/JUMP/SNATCH event ends), smoothly blend back to IDLE (or TALK if speaking)
         val settledAfterLocomotion = kin.activeEvent == null &&
-            (kin.rawActiveAnim == AnimationState.WALK || kin.rawActiveAnim == AnimationState.RUN ||
+            (kin.rawActiveAnim in setOf(AnimationState.WALK, AnimationState.RUN, AnimationState.JUMP, AnimationState.SNATCH) ||
                 (kin.lastLocomotionEndSec >= 0f && timeSec >= kin.lastLocomotionEndSec))
         val finalAnim = when {
             kin.isRunning -> AnimationState.RUN
             kin.isWalking -> AnimationState.WALK
-            settledAfterLocomotion && (kin.rawActiveAnim == AnimationState.WALK || kin.rawActiveAnim == AnimationState.RUN) ->
+            settledAfterLocomotion &&
+                kin.rawActiveAnim in setOf(AnimationState.WALK, AnimationState.RUN, AnimationState.JUMP, AnimationState.SNATCH) ->
                 if (mouthOpen > 0.12f) AnimationState.TALK else AnimationState.IDLE
             mouthOpen > 0.12f && kin.rawActiveAnim == AnimationState.IDLE -> AnimationState.TALK
             else -> kin.rawActiveAnim
@@ -557,11 +612,18 @@ object SceneEvaluator {
 
         val speed = char.animationSpeed.coerceIn(0.3f, 2.5f)
         val evalTime = if (kin.holdPose) 0.35f else kin.localPoseTime * speed
-        val rawTargetPose = when {
-            kin.isRunning -> computeRunPose(kin.stridePhase, kin.horizontalSpeed)
-            kin.isWalking -> computeWalkPose(kin.stridePhase, kin.horizontalSpeed)
-            else -> computePose(finalAnim, evalTime, mouthOpen)
-        }
+        val rawTargetPose = computeRigPose(
+            rigType = rigType,
+            anim = finalAnim,
+            t = evalTime,
+            mouthOpen = mouthOpen,
+            isRunning = kin.isRunning,
+            isWalking = kin.isWalking,
+            stridePhase = kin.stridePhase,
+            horizontalSpeed = kin.horizontalSpeed,
+            actionProgress = kin.actionProgress,
+            heldItem = kin.heldItem
+        )
         val targetPose = scalePoseIntensity(rawTargetPose, kin.activeIntensity)
 
         // Smooth blend back to IDLE breathing/subtle sway immediately upon arrival (speed == 0)
@@ -570,11 +632,33 @@ object SceneEvaluator {
             !kin.isRunning && !kin.isWalking && kin.activeEvent == null &&
                 kin.lastLocomotionAnim != null && sinceArrival in 0f..ARRIVAL_BLEND_SEC -> {
                 val arrivalWeight = smoothStep((sinceArrival / ARRIVAL_BLEND_SEC).coerceIn(0f, 1f))
-                val fromLocomotionPose = computePose(kin.lastLocomotionAnim, kin.lastLocomotionEndSec * speed, mouthOpen)
+                val fromLocomotionPose = computeRigPose(
+                    rigType = rigType,
+                    anim = kin.lastLocomotionAnim,
+                    t = kin.lastLocomotionEndSec * speed,
+                    mouthOpen = mouthOpen,
+                    isRunning = kin.lastLocomotionAnim == AnimationState.RUN,
+                    isWalking = kin.lastLocomotionAnim == AnimationState.WALK,
+                    stridePhase = kin.lastLocomotionEndSec * 10f,
+                    horizontalSpeed = if (kin.lastLocomotionAnim == AnimationState.RUN) 2.5f else 1.2f,
+                    actionProgress = 1f,
+                    heldItem = kin.heldItem
+                )
                 lerpPose(fromLocomotionPose, targetPose, arrivalWeight)
             }
             kin.animBlend < 0.99f && kin.prevAnim != finalAnim -> {
-                val prevPose = computePose(kin.prevAnim, evalTime, mouthOpen)
+                val prevPose = computeRigPose(
+                    rigType = rigType,
+                    anim = kin.prevAnim,
+                    t = evalTime,
+                    mouthOpen = mouthOpen,
+                    isRunning = kin.prevAnim == AnimationState.RUN,
+                    isWalking = kin.prevAnim == AnimationState.WALK,
+                    stridePhase = evalTime * 7f,
+                    horizontalSpeed = 1.4f,
+                    actionProgress = 0f,
+                    heldItem = kin.heldItem
+                )
                 val blendWeight = applyEasing(kin.animBlend, kin.activeEasing)
                 lerpPose(prevPose, targetPose, blendWeight)
             }
@@ -596,7 +680,415 @@ object SceneEvaluator {
             velZ = kin.velZ,
             stridePhase = kin.stridePhase,
             isWalking = kin.isWalking,
-            isRunning = kin.isRunning
+            isRunning = kin.isRunning,
+            rigType = rigType,
+            heldItem = kin.heldItem
+        )
+    }
+
+    /**
+     * Multi-rig animation dispatcher routing each character to its dedicated rig controller:
+     * - HUMANOID_R15: velocity-scaled walk/run (12–15° lean), jump/snatch, expressive gestures
+     * - MONKEY: crouched idle bounce + head-scratch/tail-sway, fast loping run cycle, jump/snatch leap arc
+     * - QUADRUPED: four-legged trot/gallop with spine pitch & tail whip
+     * - BIRD: waddle & rapid wing-flap flutter/soar cycle
+     * - VEHICLE: continuous wheel roll & chassis suspension bounce
+     */
+    fun computeRigPose(
+        rigType: RigType,
+        anim: AnimationState,
+        t: Float,
+        mouthOpen: Float,
+        isRunning: Boolean = anim == AnimationState.RUN,
+        isWalking: Boolean = anim == AnimationState.WALK,
+        stridePhase: Float = t * if (isRunning) 11.8f else 6.8f,
+        horizontalSpeed: Float = if (isRunning) 2.8f else if (isWalking) 1.3f else 0f,
+        actionProgress: Float = 0.5f,
+        heldItem: String? = null
+    ): CharacterPose {
+        return when (rigType) {
+            RigType.MONKEY -> computeMonkeyPose(
+                anim = anim,
+                t = t,
+                mouthOpen = mouthOpen,
+                isRunning = isRunning,
+                isWalking = isWalking,
+                stridePhase = stridePhase,
+                horizontalSpeed = horizontalSpeed,
+                actionProgress = actionProgress,
+                heldItem = heldItem
+            )
+            RigType.QUADRUPED -> computeQuadrupedPose(
+                anim = anim,
+                t = t,
+                mouthOpen = mouthOpen,
+                isRunning = isRunning,
+                isWalking = isWalking,
+                stridePhase = stridePhase,
+                horizontalSpeed = horizontalSpeed,
+                actionProgress = actionProgress
+            )
+            RigType.BIRD -> computeBirdPose(
+                anim = anim,
+                t = t,
+                mouthOpen = mouthOpen,
+                isRunning = isRunning,
+                isWalking = isWalking,
+                stridePhase = stridePhase,
+                horizontalSpeed = horizontalSpeed,
+                actionProgress = actionProgress
+            )
+            RigType.VEHICLE -> computeVehiclePose(
+                t = t,
+                isRunning = isRunning,
+                isWalking = isWalking,
+                stridePhase = stridePhase,
+                horizontalSpeed = horizontalSpeed
+            )
+            RigType.HUMANOID_R15 -> {
+                val base = when {
+                    isRunning -> computeRunPose(stridePhase, horizontalSpeed)
+                    isWalking -> computeWalkPose(stridePhase, horizontalSpeed)
+                    anim == AnimationState.JUMP -> computeHumanoidJumpPose(actionProgress, t)
+                    anim == AnimationState.SNATCH -> computeHumanoidSnatchPose(actionProgress)
+                    else -> computePose(anim, t, mouthOpen)
+                }
+                if (heldItem != null) {
+                    base.copy(
+                        rightArmPitch = (-64f + base.rightArmPitch * 0.25f).coerceIn(-110f, -32f),
+                        rightArmRoll = -12f
+                    )
+                } else {
+                    base
+                }
+            }
+        }
+    }
+
+    /**
+     * Dedicated MONKEY procedural rig controller (e.g., CHEEKU):
+     * - Idle: crouched mischievous bounce, smooth tail sway, periodic head-scratch cycle
+     * - Walk: agile low-slung semi-bipedal swagger
+     * - Run: fast loping/bounding run cycle (arms & legs pumping forward, torso pitched low 24–28°, tail whipping behind)
+     * - Jump / Snatch: high energetic leap arc & forward grab lunge
+     */
+    fun computeMonkeyPose(
+        anim: AnimationState,
+        t: Float,
+        mouthOpen: Float,
+        isRunning: Boolean,
+        isWalking: Boolean,
+        stridePhase: Float,
+        horizontalSpeed: Float,
+        actionProgress: Float,
+        heldItem: String?
+    ): CharacterPose {
+        val raw = when {
+            isRunning || anim == AnimationState.RUN -> {
+                val speedBoost = if (horizontalSpeed > STOP_SPEED_EPSILON) {
+                    (horizontalSpeed / 2.6f).coerceIn(0.92f, 1.32f)
+                } else 1.05f
+                val stride = sin(stridePhase)
+                val bound = abs(sin(stridePhase))
+                val lowTorsoPitch = (24.5f + (speedBoost - 0.92f) * 9f).coerceIn(24f, 29f)
+                CharacterPose(
+                    headPitch = -lowTorsoPitch * 0.56f + stride * 4f,
+                    headYaw = stride * 7f,
+                    torsoLean = lowTorsoPitch,
+                    torsoTwist = stride * 14f * speedBoost,
+                    bobY = -0.04f + bound * 0.19f * speedBoost,
+                    leftArmPitch = (-18f + stride * 78f * speedBoost).coerceIn(-105f, 75f),
+                    leftArmRoll = 16f,
+                    rightArmPitch = (-18f - stride * 78f * speedBoost).coerceIn(-105f, 75f),
+                    rightArmRoll = -16f,
+                    leftLegPitch = -stride * 72f * speedBoost,
+                    rightLegPitch = stride * 72f * speedBoost,
+                    tailWag = sin(stridePhase * 1.35f) * 46f * speedBoost,
+                    tailPitch = -24f + cos(stridePhase) * 14f
+                )
+            }
+            isWalking || anim == AnimationState.WALK -> {
+                val speedNorm = if (horizontalSpeed > STOP_SPEED_EPSILON) {
+                    (horizontalSpeed / WALK_SPEED_THRESHOLD).coerceIn(0.50f, 1.15f)
+                } else 0.88f
+                val stride = sin(stridePhase)
+                CharacterPose(
+                    headPitch = -7f,
+                    torsoLean = 17.5f * speedNorm,
+                    torsoTwist = stride * 10f * speedNorm,
+                    bobY = -0.04f + abs(stride) * 0.095f * speedNorm,
+                    leftArmPitch = -10f + stride * 50f * speedNorm,
+                    leftArmRoll = 14f,
+                    rightArmPitch = -10f - stride * 50f * speedNorm,
+                    rightArmRoll = -14f,
+                    leftLegPitch = -stride * 48f * speedNorm,
+                    rightLegPitch = stride * 48f * speedNorm,
+                    tailWag = sin(stridePhase) * 28f,
+                    tailPitch = -12f + cos(stridePhase) * 8f
+                )
+            }
+            anim == AnimationState.JUMP -> {
+                val u = actionProgress.coerceIn(0f, 1f)
+                val arc = sin(u * PI.toFloat()).coerceIn(0f, 1f)
+                CharacterPose(
+                    headPitch = -14f * arc,
+                    torsoLean = 16f + (1f - arc) * 14f,
+                    bobY = -0.06f * (1f - arc),
+                    jumpArcY = arc * 0.98f,
+                    leftArmPitch = -126f * arc - 18f * (1f - arc),
+                    leftArmRoll = 28f * arc + 10f,
+                    rightArmPitch = -126f * arc - 18f * (1f - arc),
+                    rightArmRoll = -28f * arc - 10f,
+                    leftLegPitch = -54f * arc,
+                    rightLegPitch = -42f * arc,
+                    tailWag = sin(t * 14f) * 34f,
+                    tailPitch = -36f * arc
+                )
+            }
+            anim == AnimationState.SNATCH -> {
+                val u = actionProgress.coerceIn(0f, 1f)
+                val arc = sin(u * PI.toFloat()).coerceIn(0f, 1f)
+                val grabSwipe = sin(u * PI.toFloat() * 1.4f).coerceIn(0f, 1f)
+                CharacterPose(
+                    headPitch = -10f,
+                    torsoLean = 30f * grabSwipe + 12f,
+                    torsoTwist = -22f * grabSwipe,
+                    jumpArcY = arc * 0.64f,
+                    leftArmPitch = 28f * grabSwipe,
+                    leftArmRoll = 22f,
+                    rightArmPitch = -118f * grabSwipe - 24f,
+                    rightArmRoll = -16f,
+                    leftLegPitch = -38f * arc,
+                    rightLegPitch = 34f * arc,
+                    tailWag = sin(t * 16f) * 48f,
+                    tailPitch = -30f
+                )
+            }
+            anim == AnimationState.IDLE || anim == AnimationState.STANDING -> {
+                // Crouched playful bounce + periodic head-scratch + continuous tail sway
+                val bounce = abs(sin(t * 3.1f))
+                val cycle = (t % 3.4f) / 3.4f
+                val scratchWeight = when {
+                    cycle in 0.52f..0.88f -> sin(((cycle - 0.52f) / 0.36f) * PI.toFloat()).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+                val scratchOsc = sin(t * 17f) * 11f * scratchWeight
+                CharacterPose(
+                    headPitch = -4f + scratchWeight * 10f,
+                    headYaw = sin(t * 1.3f) * 10f - scratchWeight * 12f,
+                    headRoll = scratchWeight * 14f,
+                    torsoLean = 14f,
+                    bobY = -0.045f + bounce * 0.045f,
+                    leftArmPitch = -14f + sin(t * 2.2f) * 6f,
+                    leftArmRoll = 12f,
+                    rightArmPitch = lerp(-14f, -134f, scratchWeight) + scratchOsc,
+                    rightArmRoll = lerp(-12f, -26f, scratchWeight),
+                    leftLegPitch = -8f,
+                    rightLegPitch = -8f,
+                    tailWag = sin(t * 2.6f) * 24f,
+                    tailPitch = -8f + cos(t * 2.1f) * 7f,
+                    headScratch = scratchWeight
+                )
+            }
+            else -> {
+                val base = computePose(anim, t, mouthOpen)
+                base.copy(
+                    torsoLean = base.torsoLean + 10f,
+                    tailWag = sin(t * 4.2f) * 28f,
+                    tailPitch = -12f
+                )
+            }
+        }
+
+        // If carrying an item (e.g., jalebi box), clutch it visibly in the right hand while running/leaping!
+        return if (heldItem != null) {
+            val strideBob = sin(stridePhase) * 14f
+            raw.copy(
+                rightArmPitch = (-72f + strideBob).coerceIn(-102f, -44f),
+                rightArmRoll = -14f,
+                headScratch = 0f
+            )
+        } else {
+            raw
+        }
+    }
+
+    /**
+     * Dedicated QUADRUPED animation controller (Dog, Cat, Lion, Horse, Elephant, etc.):
+     * four-legged trot, bounding gallop with spine pitch, tail whip, and leap arc.
+     */
+    fun computeQuadrupedPose(
+        anim: AnimationState,
+        t: Float,
+        mouthOpen: Float,
+        isRunning: Boolean,
+        isWalking: Boolean,
+        stridePhase: Float,
+        horizontalSpeed: Float,
+        actionProgress: Float
+    ): CharacterPose = when {
+        isRunning || anim == AnimationState.RUN -> {
+            val boost = if (horizontalSpeed > STOP_SPEED_EPSILON) (horizontalSpeed / 2.6f).coerceIn(0.9f, 1.3f) else 1.0f
+            val stride = sin(stridePhase)
+            CharacterPose(
+                headPitch = -6f + cos(stridePhase) * 7f,
+                torsoLean = stride * 13.5f * boost,
+                torsoTwist = stride * 6f,
+                bobY = abs(stride) * 0.16f * boost,
+                leftArmPitch = stride * 62f * boost,
+                rightArmPitch = -stride * 62f * boost,
+                leftLegPitch = -stride * 66f * boost,
+                rightLegPitch = stride * 66f * boost,
+                tailWag = sin(stridePhase * 1.35f) * 40f,
+                tailPitch = -14f + cos(stridePhase) * 10f
+            )
+        }
+        isWalking || anim == AnimationState.WALK -> {
+            val norm = if (horizontalSpeed > STOP_SPEED_EPSILON) (horizontalSpeed / WALK_SPEED_THRESHOLD).coerceIn(0.45f, 1.15f) else 0.85f
+            val stride = sin(stridePhase)
+            CharacterPose(
+                torsoLean = stride * 5.5f * norm,
+                bobY = abs(stride) * 0.065f * norm,
+                leftArmPitch = stride * 36f * norm,
+                rightArmPitch = -stride * 36f * norm,
+                leftLegPitch = -stride * 40f * norm,
+                rightLegPitch = stride * 40f * norm,
+                tailWag = sin(stridePhase) * 24f
+            )
+        }
+        anim == AnimationState.JUMP || anim == AnimationState.SNATCH -> {
+            val arc = sin(actionProgress.coerceIn(0f, 1f) * PI.toFloat()).coerceIn(0f, 1f)
+            CharacterPose(
+                headPitch = -10f * arc,
+                torsoLean = -16f * arc,
+                jumpArcY = arc * 0.78f,
+                leftLegPitch = -46f * arc,
+                rightLegPitch = 42f * arc,
+                tailWag = sin(t * 12f) * 32f
+            )
+        }
+        else -> {
+            val breathe = sin(t * 2.4f)
+            CharacterPose(
+                headPitch = sin(t * 1.8f) * 4f + mouthOpen * 6f,
+                headYaw = sin(t * 1.1f) * 12f,
+                bobY = breathe * 0.022f,
+                tailWag = sin(t * 3.8f) * 22f
+            )
+        }
+    }
+
+    /**
+     * Dedicated BIRD animation controller (Duck, Chicken, Eagle, Penguin, Owl):
+     * continuous wing-flap cycles, waddling walk, fluttering dash, and takeoff soar arc.
+     */
+    fun computeBirdPose(
+        anim: AnimationState,
+        t: Float,
+        mouthOpen: Float,
+        isRunning: Boolean,
+        isWalking: Boolean,
+        stridePhase: Float,
+        horizontalSpeed: Float,
+        actionProgress: Float
+    ): CharacterPose = when {
+        isRunning || anim == AnimationState.RUN -> {
+            val stride = sin(stridePhase)
+            val flap = abs(sin(stridePhase * 1.5f))
+            CharacterPose(
+                headPitch = -8f,
+                torsoLean = 18f,
+                torsoTwist = stride * 10f,
+                bobY = 0.07f + flap * 0.16f,
+                leftLegPitch = -stride * 44f,
+                rightLegPitch = stride * 44f,
+                wingFlap = 24f + flap * 58f
+            )
+        }
+        isWalking || anim == AnimationState.WALK -> {
+            val stride = sin(stridePhase)
+            CharacterPose(
+                headRoll = stride * 7f,
+                torsoLean = 7f,
+                torsoTwist = stride * 12f,
+                bobY = abs(stride) * 0.06f,
+                leftLegPitch = -stride * 34f,
+                rightLegPitch = stride * 34f,
+                wingFlap = 16f + abs(stride) * 20f
+            )
+        }
+        anim == AnimationState.JUMP || anim == AnimationState.SNATCH -> {
+            val arc = sin(actionProgress.coerceIn(0f, 1f) * PI.toFloat()).coerceIn(0f, 1f)
+            CharacterPose(
+                torsoLean = 14f * arc,
+                jumpArcY = arc * 1.12f,
+                leftLegPitch = 28f * arc,
+                rightLegPitch = 28f * arc,
+                wingFlap = 26f + abs(sin(t * 16f)) * 56f
+            )
+        }
+        else -> {
+            val breathe = sin(t * 2.8f)
+            CharacterPose(
+                headPitch = sin(t * 2.2f) * 5f + mouthOpen * 6f,
+                headYaw = sin(t * 1.2f) * 14f,
+                bobY = breathe * 0.02f,
+                wingFlap = 10f + abs(sin(t * 2.4f)) * 10f
+            )
+        }
+    }
+
+    /**
+     * Dedicated VEHICLE rig controller (Auto Rickshaw, Scooter, Police Car):
+     * chassis suspension bounce, wheel rotation, and acceleration pitch.
+     */
+    fun computeVehiclePose(
+        t: Float,
+        isRunning: Boolean,
+        isWalking: Boolean,
+        stridePhase: Float,
+        horizontalSpeed: Float
+    ): CharacterPose = when {
+        isRunning || isWalking -> {
+            val speed = horizontalSpeed.coerceAtLeast(if (isRunning) 3.0f else 1.2f)
+            CharacterPose(
+                torsoLean = if (isRunning) -3.5f else -1.5f,
+                bobY = abs(sin(stridePhase * 1.8f)) * (if (isRunning) 0.045f else 0.022f),
+                wheelSpinDeg = (stridePhase * 72f * (speed / 2.2f)) % 360f
+            )
+        }
+        else -> CharacterPose(
+            bobY = sin(t * 24f) * 0.008f
+        )
+    }
+
+    private fun computeHumanoidJumpPose(actionProgress: Float, t: Float): CharacterPose {
+        val arc = sin(actionProgress.coerceIn(0f, 1f) * PI.toFloat()).coerceIn(0f, 1f)
+        return CharacterPose(
+            headPitch = -8f * arc,
+            torsoLean = 8f * arc,
+            jumpArcY = arc * 0.84f,
+            leftArmPitch = -132f * arc + sin(t * 8f) * 8f,
+            leftArmRoll = 26f * arc + 6f,
+            rightArmPitch = -132f * arc - sin(t * 8f) * 8f,
+            rightArmRoll = -26f * arc - 6f,
+            leftLegPitch = -36f * arc,
+            rightLegPitch = 28f * arc
+        )
+    }
+
+    private fun computeHumanoidSnatchPose(actionProgress: Float): CharacterPose {
+        val u = actionProgress.coerceIn(0f, 1f)
+        val lunge = sin(u * PI.toFloat()).coerceIn(0f, 1f)
+        return CharacterPose(
+            torsoLean = 22f * lunge,
+            torsoTwist = -18f * lunge,
+            jumpArcY = lunge * 0.24f,
+            leftArmPitch = 22f * lunge,
+            rightArmPitch = -102f * lunge,
+            rightArmRoll = -12f,
+            leftLegPitch = 18f * lunge,
+            rightLegPitch = -22f * lunge
         )
     }
 
@@ -695,7 +1187,13 @@ object SceneEvaluator {
             rightArmPitch = pose.rightArmPitch * intensity,
             rightArmRoll = -6f + (pose.rightArmRoll + 6f) * intensity,
             leftLegPitch = pose.leftLegPitch * intensity,
-            rightLegPitch = pose.rightLegPitch * intensity
+            rightLegPitch = pose.rightLegPitch * intensity,
+            tailWag = pose.tailWag * intensity,
+            tailPitch = pose.tailPitch * intensity,
+            wingFlap = pose.wingFlap * intensity,
+            jumpArcY = pose.jumpArcY,
+            headScratch = pose.headScratch,
+            wheelSpinDeg = pose.wheelSpinDeg
         )
     }
 
@@ -732,6 +1230,8 @@ object SceneEvaluator {
                     rightLegPitch = stride * 62f
                 )
             }
+            AnimationState.JUMP -> computeHumanoidJumpPose(abs(sin(t * 3.0f)), t)
+            AnimationState.SNATCH -> computeHumanoidSnatchPose(abs(sin(t * 3.5f)))
             AnimationState.TALK -> {
                 val gesture = sin(t * 5.0f)
                 CharacterPose(
@@ -886,7 +1386,13 @@ object SceneEvaluator {
         rightArmPitch = lerp(a.rightArmPitch, b.rightArmPitch, t),
         rightArmRoll = lerp(a.rightArmRoll, b.rightArmRoll, t),
         leftLegPitch = lerp(a.leftLegPitch, b.leftLegPitch, t),
-        rightLegPitch = lerp(a.rightLegPitch, b.rightLegPitch, t)
+        rightLegPitch = lerp(a.rightLegPitch, b.rightLegPitch, t),
+        tailWag = lerp(a.tailWag, b.tailWag, t),
+        tailPitch = lerp(a.tailPitch, b.tailPitch, t),
+        wingFlap = lerp(a.wingFlap, b.wingFlap, t),
+        jumpArcY = lerp(a.jumpArcY, b.jumpArcY, t),
+        headScratch = lerp(a.headScratch, b.headScratch, t),
+        wheelSpinDeg = lerp(a.wheelSpinDeg, b.wheelSpinDeg, t)
     )
 
     private fun evaluateTimelineCamera(

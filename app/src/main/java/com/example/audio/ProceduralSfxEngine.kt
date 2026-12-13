@@ -164,6 +164,13 @@ object ProceduralSfxEngine {
             var t = startTimeSec.coerceAtLeast(0f)
 
             while (t <= endTimeSec) {
+                if (char.resolvedRigType == com.example.model.RigType.VEHICLE ||
+                    !SceneEvaluator.isCharacterActiveInScene(project, char.name, t)
+                ) {
+                    prevHalfCycle = -1
+                    t += dt
+                    continue
+                }
                 val kin = SceneEvaluator.sampleCharacterKinematics(char, charEvents, t)
                 val moving = kin.horizontalSpeed > SceneEvaluator.STOP_SPEED_EPSILON &&
                     (kin.isWalking || kin.isRunning)

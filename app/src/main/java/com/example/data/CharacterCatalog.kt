@@ -8,6 +8,7 @@ import com.example.model.CharacterVoiceProfile
 import com.example.model.EyeStyle
 import com.example.model.HairStyle
 import com.example.model.MouthStyle
+import com.example.model.RigType
 
 enum class CharacterCatalogCategory(val displayName: String) {
     ALL("All"),
@@ -55,6 +56,7 @@ data class CharacterCatalogEntry(
             alias = displayName,
             presetType = if (species.isAnimal) CharacterPresetType.ANIMAL else presetType,
             species = species,
+            rigType = RigType.fromSpecies(species),
             x = x,
             z = z,
             rotationY = rotationY,

@@ -205,9 +205,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scriptText = project.scriptText,
             characters = project.characters,
             audioAssets = project.audioAssets,
-            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+            autoSpawnMissing = true
         )
-        val ready = if (project.timelineEvents.isEmpty()) project.copy(timelineEvents = compiled.events) else project
+        val syncedChars = if (compiled.resolvedCharacters.isNotEmpty()) compiled.resolvedCharacters else project.characters
+        val ready = project.copy(
+            characters = syncedChars,
+            timelineEvents = if (project.timelineEvents.isEmpty()) compiled.events else project.timelineEvents
+        )
         _uiState.update {
             it.copy(
                 activeProject = ready,
@@ -894,14 +899,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scriptText = newText,
             characters = project.characters,
             audioAssets = project.audioAssets,
-            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+            autoSpawnMissing = true
         )
         _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
         updateActiveProject(recordUndo = false) { p ->
             val updatedLangs = p.languageVersions.map {
                 if (it.code == p.activeLanguageCode) it.copy(scriptText = newText) else it
             }
-            p.copy(scriptText = newText, languageVersions = updatedLangs)
+            p.copy(
+                scriptText = newText,
+                languageVersions = updatedLangs,
+                characters = if (compiled.newlySpawnedCharacters.isNotEmpty()) compiled.resolvedCharacters else p.characters
+            )
         }
     }
 
@@ -911,23 +921,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scriptText = project.scriptText,
             characters = project.characters,
             audioAssets = project.audioAssets,
-            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+            autoSpawnMissing = true
         )
         _uiState.update { it.copy(diagnostics = result.diagnostics) }
-        if (result.events.isNotEmpty()) {
+        if (result.events.isNotEmpty() || result.newlySpawnedCharacters.isNotEmpty()) {
             updateActiveProject { p ->
                 val firstScene = result.events.firstOrNull { it.trackType == TrackType.SCENE }
                 p.copy(
-                    timelineEvents = result.events,
+                    characters = if (result.resolvedCharacters.isNotEmpty()) result.resolvedCharacters else p.characters,
+                    timelineEvents = if (result.events.isNotEmpty()) result.events else p.timelineEvents,
                     activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
                     lighting = firstScene?.lighting?.let { SceneEvaluator.lightingPresetDefaults(it) } ?: p.lighting
                 )
             }
         }
+        val spawnNote = if (result.newlySpawnedCharacters.isNotEmpty()) {
+            " · spawned ${result.newlySpawnedCharacters.joinToString { it.name }}"
+        } else ""
         val msg = when {
-            result.errorCount > 0 -> "Compiled with ${result.errorCount} error(s), ${result.warningCount} warning(s)"
-            result.warningCount > 0 -> "Timeline compiled (${result.events.size} clips, ${result.warningCount} warning(s))"
-            else -> "Timeline compiled cleanly (${result.events.size} clips)"
+            result.errorCount > 0 -> "Compiled with ${result.errorCount} error(s), ${result.warningCount} warning(s)$spawnNote"
+            result.warningCount > 0 -> "Timeline compiled (${result.events.size} clips, ${result.warningCount} warning(s))$spawnNote"
+            else -> "Timeline compiled cleanly (${result.events.size} clips)$spawnNote"
         }
         showToast(msg)
     }
@@ -952,7 +967,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scriptText = directed.directedScript,
             characters = project.characters,
             audioAssets = project.audioAssets,
-            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+            autoSpawnMissing = true
         )
         updateActiveProject { p ->
             val updatedLangs = p.languageVersions.map {
@@ -962,6 +978,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             p.copy(
                 scriptText = directed.directedScript,
                 languageVersions = updatedLangs,
+                characters = if (compiled.resolvedCharacters.isNotEmpty()) compiled.resolvedCharacters else p.characters,
                 timelineEvents = if (compiled.events.isNotEmpty()) compiled.events else p.timelineEvents,
                 activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
                 lighting = firstScene?.lighting?.let { SceneEvaluator.lightingPresetDefaults(it) } ?: p.lighting
@@ -985,8 +1002,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scriptText = project.scriptText,
             characters = project.characters,
             audioAssets = project.audioAssets,
-            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+            autoSpawnMissing = true
         )
+        val activeCast = if (parsed.resolvedCharacters.isNotEmpty()) parsed.resolvedCharacters else project.characters
         val existingFileNames = project.audioAssets.map { it.fileName.lowercase() }.toMutableSet()
         val unvoicedCmds = parsed.statements
             .filterIsInstance<ScriptStatement.CharacterActionCmd>()
@@ -1020,10 +1039,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(scriptTtsProgressText = "Voicing ${index + 1}/${unvoicedCmds.size}…")
                 }
-                val charNameLower = cmd.characterName.trim().lowercase()
-                val character = project.characters.firstOrNull {
-                    it.name.lowercase() == charNameLower ||
-                        (it.alias.isNotBlank() && it.alias.lowercase() == charNameLower)
+                val character = activeCast.firstOrNull {
+                    it.name.equals(cmd.characterName.trim(), ignoreCase = true) ||
+                        (it.alias.isNotBlank() && it.alias.equals(cmd.characterName.trim(), ignoreCase = true)) ||
+                        it.aliases.any { a -> a.equals(cmd.characterName.trim(), ignoreCase = true) }
                 } ?: continue
                 val dialogue = cmd.dialogueText?.trim().orEmpty()
                 if (dialogue.isEmpty()) continue
@@ -1083,9 +1102,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val combinedAssets = project.audioAssets + generatedAssets
             val recompiled = ScriptEngine.compile(
                 scriptText = updatedScript,
-                characters = project.characters,
+                characters = activeCast,
                 audioAssets = combinedAssets,
-                pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+                pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+                autoSpawnMissing = true
             )
 
             updateActiveProject { p ->
@@ -1096,6 +1116,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 p.copy(
                     scriptText = updatedScript,
                     languageVersions = updatedLangs,
+                    characters = if (recompiled.resolvedCharacters.isNotEmpty()) recompiled.resolvedCharacters else activeCast,
                     audioAssets = p.audioAssets + generatedAssets,
                     timelineEvents = if (recompiled.events.isNotEmpty()) recompiled.events else p.timelineEvents,
                     activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
@@ -1121,13 +1142,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             scriptText = target.scriptText,
             characters = project.characters,
             audioAssets = project.audioAssets,
-            pauseBufferSec = project.lipSyncSettings.pauseBufferSec
+            pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+            autoSpawnMissing = true
         )
         _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
         updateActiveProject { p ->
             p.copy(
                 activeLanguageCode = langCode,
                 scriptText = target.scriptText,
+                characters = if (compiled.resolvedCharacters.isNotEmpty()) compiled.resolvedCharacters else p.characters,
                 timelineEvents = compiled.events
             )
         }

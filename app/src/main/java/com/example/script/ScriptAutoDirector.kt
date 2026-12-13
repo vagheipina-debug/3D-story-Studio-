@@ -1,5 +1,6 @@
 package com.example.script
 
+import com.example.data.CharacterRegistry
 import com.example.model.AnimationState
 import com.example.model.CharacterProfile
 import com.example.model.EnvironmentPreset
@@ -226,11 +227,13 @@ object ScriptAutoDirector {
 
         fun resolveSpeaker(rawName: String): String {
             val clean = rawName.trim()
-            val matched = characters.firstOrNull {
-                it.name.equals(clean, ignoreCase = true) ||
-                    (it.alias.isNotBlank() && it.alias.equals(clean, ignoreCase = true))
+            if (clean.isEmpty()) return charNames[roundRobinIdx % charNames.size]
+            CharacterRegistry.matchExisting(clean, characters)?.let { return it.name }
+            // Preserve any named character from the 100+ CharacterRegistry or custom script name for auto-spawning
+            if (CharacterRegistry.lookup(clean) != null || clean.length >= 2) {
+                return CharacterRegistry.toCanonicalScriptName(clean)
             }
-            return matched?.name ?: charNames[roundRobinIdx % charNames.size]
+            return charNames[roundRobinIdx % charNames.size]
         }
 
         val bracketedLineRegex = Regex("""^\[([^\]]+)\]\s*:?\s*"(.+)"\s*$""")

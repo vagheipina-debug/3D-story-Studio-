@@ -14,6 +14,7 @@ import com.example.model.HairStyle
 import com.example.model.LightingPreset
 import com.example.model.MouthStyle
 import com.example.model.PreviewQuality
+import com.example.model.RigType
 import com.example.model.StyleRenderConfig
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -361,7 +362,12 @@ class StudioGLRenderer(
         drawBox(0f, 0.005f, 0f, 2.26f, 0.025f, 2.26f, 0.39f, 0.52f, 1.0f, 0.55f)
 
         val mouth = if (char.defaultAnimation.name == "TALK") abs(sin(turntableTimeSec * 8f)) * 0.7f else 0f
-        val pose = SceneEvaluator.computePose(char.defaultAnimation, turntableTimeSec * char.animationSpeed, mouth)
+        val pose = SceneEvaluator.computeRigPose(
+            rigType = char.resolvedRigType,
+            anim = char.defaultAnimation,
+            t = turntableTimeSec * char.animationSpeed,
+            mouthOpen = mouth
+        )
         val evaluated = EvaluatedCharacter(
             profile = char,
             worldX = 0f,
@@ -371,7 +377,8 @@ class StudioGLRenderer(
             animation = char.defaultAnimation,
             expression = char.expression,
             pose = pose,
-            mouthOpen = mouth
+            mouthOpen = mouth,
+            rigType = char.resolvedRigType
         )
         drawEvaluatedCharacter(
             ec = evaluated,
@@ -423,6 +430,10 @@ class StudioGLRenderer(
         drawOutlines: Boolean
     ) {
         val c = ec.profile
+        if (ec.rigType == RigType.VEHICLE) {
+            drawEvaluatedVehicle(ec, shadowsEnabled, shadowStrength, isSelected, is25D, drawOutlines)
+            return
+        }
         if (c.species != CharacterSpecies.HUMAN) {
             drawEvaluatedAnimal(ec, shadowsEnabled, shadowStrength, isSelected, is25D, drawOutlines)
             return
@@ -442,10 +453,11 @@ class StudioGLRenderer(
         val (accR, accG, accB) = WorldGeometry.hexToRgb(c.accessoryColorHex)
         val (trimR, trimG, trimB) = WorldGeometry.hexToRgb(c.accentColorHex, Triple(1f, 0.82f, 0.4f))
 
-        // Ground contact shadow + selection ring (only in main pass)
+        // Ground contact shadow + selection ring (shrinks slightly while jumping!)
         if (shadowsEnabled) {
-            val shadowAlpha = (0.20f + shadowStrength * 0.45f).coerceIn(0.16f, 0.65f)
-            drawBox(ec.worldX, 0.015f, ec.worldZ, 1.02f * s, 0.015f, 0.88f * s, 0.03f, 0.04f, 0.07f, 0f, alpha = shadowAlpha)
+            val jumpShadowScale = (1f - p.jumpArcY * 0.35f).coerceIn(0.45f, 1f)
+            val shadowAlpha = ((0.20f + shadowStrength * 0.45f) * jumpShadowScale).coerceIn(0.10f, 0.65f)
+            drawBox(ec.worldX, 0.015f, ec.worldZ, 1.02f * s * jumpShadowScale, 0.015f, 0.88f * s * jumpShadowScale, 0.03f, 0.04f, 0.07f, 0f, alpha = shadowAlpha)
         }
         if (isSelected) {
             drawBox(ec.worldX, 0.025f, ec.worldZ, 1.28f * s, 0.02f, 1.28f * s, 0.39f, 0.52f, 1.0f, 0.85f, alpha = 0.55f)
@@ -453,7 +465,7 @@ class StudioGLRenderer(
 
         val root = FloatArray(16)
         Matrix.setIdentityM(root, 0)
-        Matrix.translateM(root, 0, ec.worldX, ec.worldY + p.bobY * s, ec.worldZ)
+        Matrix.translateM(root, 0, ec.worldX, ec.worldY + (p.bobY + p.jumpArcY) * s, ec.worldZ)
         // Subtle 2.5D turnout & slight depth compression in Layered Cutout style
         val effectiveRotY = if (is25D) ec.rotationY * 0.45f + sin(p.bobY * 10f) * 4f else ec.rotationY
         Matrix.rotateM(root, 0, effectiveRotY, 0f, 1f, 0f)
@@ -504,11 +516,14 @@ class StudioGLRenderer(
                 else -> Unit
             }
 
-            // Arms + Hands
+            // Arms + Hands (+ optional held prop in right hand)
             val shoulderY = torsoH - 0.08f
             val armH = 0.60f * limb
             drawLimb(upper, -0.43f * tw, shoulderY, 0f, p.leftArmPitch, p.leftArmRoll, 0.20f, armH, 0.21f, shirtR * 0.94f, shirtG * 0.94f, shirtB * 0.94f, skinR, skinG, skinB, isLeg = false, outlineOnly = isOutlinePass)
             drawLimb(upper, 0.43f * tw, shoulderY, 0f, p.rightArmPitch, p.rightArmRoll, 0.20f, armH, 0.21f, shirtR * 0.94f, shirtG * 0.94f, shirtB * 0.94f, skinR, skinG, skinB, isLeg = false, outlineOnly = isOutlinePass)
+            if (ec.heldItem != null) {
+                drawHeldPropAtHand(upper, 0.43f * tw, shoulderY, armH, p.rightArmPitch, p.rightArmRoll, ec.heldItem, isOutlinePass)
+            }
 
             // Head hierarchy (slightly larger stylized proportions)
             val headM = upper.clone()
@@ -693,8 +708,9 @@ class StudioGLRenderer(
         val (eyeR, eyeG, eyeB) = WorldGeometry.hexToRgb(c.eyeColorHex)
 
         if (shadowsEnabled) {
-            val shadowAlpha = (0.20f + shadowStrength * 0.45f).coerceIn(0.16f, 0.65f)
-            drawBox(ec.worldX, 0.015f, ec.worldZ, 1.15f * s, 0.015f, 1.15f * s, 0.03f, 0.04f, 0.07f, 0f, alpha = shadowAlpha)
+            val jumpShadowScale = (1f - p.jumpArcY * 0.35f).coerceIn(0.42f, 1f)
+            val shadowAlpha = ((0.20f + shadowStrength * 0.45f) * jumpShadowScale).coerceIn(0.10f, 0.65f)
+            drawBox(ec.worldX, 0.015f, ec.worldZ, 1.15f * s * jumpShadowScale, 0.015f, 1.15f * s * jumpShadowScale, 0.03f, 0.04f, 0.07f, 0f, alpha = shadowAlpha)
         }
         if (isSelected) {
             drawBox(ec.worldX, 0.025f, ec.worldZ, 1.38f * s, 0.02f, 1.38f * s, 0.39f, 0.52f, 1.0f, 0.85f, alpha = 0.55f)
@@ -702,7 +718,7 @@ class StudioGLRenderer(
 
         val root = FloatArray(16)
         Matrix.setIdentityM(root, 0)
-        Matrix.translateM(root, 0, ec.worldX, ec.worldY + p.bobY * s, ec.worldZ)
+        Matrix.translateM(root, 0, ec.worldX, ec.worldY + (p.bobY + p.jumpArcY) * s, ec.worldZ)
         val effectiveRotY = if (is25D) ec.rotationY * 0.45f + sin(p.bobY * 10f) * 4f else ec.rotationY
         Matrix.rotateM(root, 0, effectiveRotY, 0f, 1f, 0f)
         val zScale = if (is25D) s * 0.68f else s
@@ -746,13 +762,13 @@ class StudioGLRenderer(
                         drawMatrixBox(bodyM, 0f, -0.02f, bodyL * 0.42f, bodyW * 0.72f, bodyH * 0.76f, 0.10f, bellyR, bellyG, bellyB)
                     }
 
-                    // Flapping Wings
-                    val wingFlap = p.leftArmRoll * 0.7f + abs(p.leftArmPitch) * 0.55f
+                    // Flapping Wings driven directly by Bird rig wingFlap channel
+                    val wingFlap = if (p.wingFlap > 0.1f) p.wingFlap else (p.leftArmRoll * 0.7f + abs(p.leftArmPitch) * 0.55f)
                     val wingSpan = if (c.species == CharacterSpecies.EAGLE) 0.56f else 0.34f
                     for (side in listOf(-1f, 1f)) {
                         val wM = bodyM.clone()
                         Matrix.translateM(wM, 0, side * (bodyW * 0.52f), 0.08f, 0f)
-                        Matrix.rotateM(wM, 0, side * (14f + wingFlap), 0f, 0f, 1f)
+                        Matrix.rotateM(wM, 0, side * (12f + wingFlap), 0f, 0f, 1f)
                         drawMatrixBox(wM, side * 0.06f, -wingSpan * 0.35f, -0.02f, 0.10f, wingSpan, bodyL * 0.68f, secR, secG, secB)
                     }
 
@@ -835,15 +851,20 @@ class StudioGLRenderer(
                     if (!isOutlinePass) {
                         drawMatrixBox(upper, 0f, torsoH * 0.48f, 0.15f, 0.32f * tw, torsoH * 0.72f, 0.06f, bellyR, bellyG, bellyB)
                     }
-                    // Long swinging arms
-                    drawLimb(upper, -0.34f * tw, torsoH - 0.08f, 0f, p.leftArmPitch, p.leftArmRoll, 0.15f, 0.62f, 0.16f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = false, outlineOnly = isOutlinePass)
-                    drawLimb(upper, 0.34f * tw, torsoH - 0.08f, 0f, p.rightArmPitch, p.rightArmRoll, 0.15f, 0.62f, 0.16f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = false, outlineOnly = isOutlinePass)
+                    // Long swinging arms (+ held prop like jalebi box in right hand!)
+                    val monkeyArmH = 0.62f
+                    drawLimb(upper, -0.34f * tw, torsoH - 0.08f, 0f, p.leftArmPitch, p.leftArmRoll, 0.15f, monkeyArmH, 0.16f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = false, outlineOnly = isOutlinePass)
+                    drawLimb(upper, 0.34f * tw, torsoH - 0.08f, 0f, p.rightArmPitch, p.rightArmRoll, 0.15f, monkeyArmH, 0.16f, bodyR, bodyG, bodyB, bellyR, bellyG, bellyB, isLeg = false, outlineOnly = isOutlinePass)
+                    if (ec.heldItem != null) {
+                        drawHeldPropAtHand(upper, 0.34f * tw, torsoH - 0.08f, monkeyArmH, p.rightArmPitch, p.rightArmRoll, ec.heldItem, isOutlinePass)
+                    }
 
-                    // Long Curling Tail
-                    val tailWag = sin(p.leftLegPitch * 0.06f) * 14f
+                    // Long Curling Tail driven directly by Monkey rig tailWag & tailPitch
+                    val tailWag = if (abs(p.tailWag) > 0.01f) p.tailWag else sin(p.leftLegPitch * 0.06f) * 14f
                     val tailM = upper.clone()
                     Matrix.translateM(tailM, 0, 0f, 0.12f, -0.18f)
                     Matrix.rotateM(tailM, 0, tailWag, 0f, 1f, 0f)
+                    Matrix.rotateM(tailM, 0, p.tailPitch, 1f, 0f, 0f)
                     drawMatrixBox(tailM, 0f, 0.04f, -0.22f, 0.08f, 0.08f, 0.42f, secR, secG, secB)
                     drawMatrixBox(tailM, 0f, 0.24f, -0.40f, 0.08f, 0.36f, 0.08f, secR, secG, secB)
                     drawMatrixBox(tailM, 0f, 0.40f, -0.30f, 0.08f, 0.08f, 0.18f, secR, secG, secB)
@@ -853,6 +874,7 @@ class StudioGLRenderer(
                     Matrix.translateM(headM, 0, 0f, torsoH + 0.02f, 0f)
                     Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
                     Matrix.rotateM(headM, 0, p.headPitch, 1f, 0f, 0f)
+                    Matrix.rotateM(headM, 0, p.headRoll, 0f, 0f, 1f)
                     Matrix.scaleM(headM, 0, hs, hs, hs)
                     drawMatrixBox(headM, 0f, 0.28f, 0f, 0.48f, 0.46f, 0.44f, bodyR, bodyG, bodyB)
                     drawMatrixBox(headM, -0.29f, 0.30f, 0f, 0.12f, 0.18f, 0.08f, bellyR, bellyG, bellyB)
@@ -958,10 +980,10 @@ class StudioGLRenderer(
                         }
                     }
 
-                    // Animated Tail
+                    // Animated Tail driven directly by Quadruped rig tailWag channel
                     val tailM = bodyM.clone()
                     Matrix.translateM(tailM, 0, 0f, bodyH * 0.24f, -bodyL * 0.50f)
-                    val wag = sin(p.leftLegPitch * 0.08f + p.bobY * 18f) * 18f
+                    val wag = if (abs(p.tailWag) > 0.01f) p.tailWag else sin(p.leftLegPitch * 0.08f + p.bobY * 18f) * 18f
                     Matrix.rotateM(tailM, 0, wag, 0f, 1f, 0f)
                     when (c.species) {
                         CharacterSpecies.RABBIT, CharacterSpecies.BEAR, CharacterSpecies.SHEEP, CharacterSpecies.PANDA, CharacterSpecies.DEER ->
@@ -1114,6 +1136,119 @@ class StudioGLRenderer(
             endOutlinePass()
         }
         renderAnimalPass(isOutlinePass = false)
+    }
+
+    /**
+     * Renders a stylized 3D prop held in a character's hand (e.g. festive golden Jalebi Box with red ribbon,
+     * sweet parcel, bag, or prop crate) articulated along with the character's arm rotation.
+     */
+    private fun drawHeldPropAtHand(
+        upperMatrix: FloatArray,
+        shoulderX: Float,
+        shoulderY: Float,
+        armLen: Float,
+        armPitch: Float,
+        armRoll: Float,
+        heldItem: String,
+        isOutlinePass: Boolean
+    ) {
+        val handM = upperMatrix.clone()
+        Matrix.translateM(handM, 0, shoulderX, shoulderY, 0f)
+        Matrix.rotateM(handM, 0, armPitch, 1f, 0f, 0f)
+        Matrix.rotateM(handM, 0, armRoll, 0f, 0f, 1f)
+        Matrix.translateM(handM, 0, 0f, -armLen - 0.06f, 0.14f)
+
+        val lower = heldItem.lowercase()
+        val isSweetBox = lower.contains("jalebi") || lower.contains("sweet") ||
+            lower.contains("mithai") || lower.contains("box") || lower.contains("samosa") || lower.contains("cake")
+        if (isSweetBox) {
+            // Festive bright saffron/gold Jalebi Sweet Box with red ribbon & glowing swirl lid
+            drawMatrixBox(handM, 0f, 0f, 0f, 0.34f, 0.20f, 0.30f, 0.98f, 0.72f, 0.18f)
+            if (!isOutlinePass) {
+                drawMatrixBox(handM, 0f, 0.09f, 0f, 0.36f, 0.045f, 0.32f, 1.0f, 0.84f, 0.32f)
+                drawMatrixBox(handM, 0f, 0.01f, 0f, 0.06f, 0.22f, 0.33f, 0.88f, 0.18f, 0.24f)
+                drawMatrixBox(handM, 0f, 0.01f, 0f, 0.36f, 0.22f, 0.06f, 0.88f, 0.18f, 0.24f)
+                drawMatrixBox(handM, 0f, 0.135f, 0f, 0.10f, 0.05f, 0.10f, 0.95f, 0.22f, 0.26f, emissive = 0.25f)
+            }
+        } else {
+            // Generic stylized bright parcel / prop bag
+            drawMatrixBox(handM, 0f, 0f, 0f, 0.28f, 0.24f, 0.24f, 0.78f, 0.56f, 0.32f)
+            if (!isOutlinePass) {
+                drawMatrixBox(handM, 0f, 0.12f, 0f, 0.24f, 0.04f, 0.10f, 0.92f, 0.82f, 0.42f)
+            }
+        }
+    }
+
+    /**
+     * Renders stylized low-poly 3D vehicles (Auto Rickshaw, Scooter, Police Car) for RigType.VEHICLE
+     * with suspension bounce and rotating wheels driven by CharacterPose.wheelSpinDeg.
+     */
+    private fun drawEvaluatedVehicle(
+        ec: EvaluatedCharacter,
+        shadowsEnabled: Boolean,
+        shadowStrength: Float,
+        isSelected: Boolean,
+        is25D: Boolean,
+        drawOutlines: Boolean
+    ) {
+        val c = ec.profile
+        val p = ec.pose
+        val s = c.scale.coerceIn(0.7f, 1.6f)
+        val (bodyR, bodyG, bodyB) = WorldGeometry.hexToRgb(c.shirtColorHex)
+        val (secR, secG, secB) = WorldGeometry.hexToRgb(c.pantsColorHex)
+        val (accR, accG, accB) = WorldGeometry.hexToRgb(c.accentColorHex, Triple(1f, 0.82f, 0.25f))
+
+        if (shadowsEnabled) {
+            val shadowAlpha = (0.22f + shadowStrength * 0.45f).coerceIn(0.16f, 0.65f)
+            drawBox(ec.worldX, 0.015f, ec.worldZ, 1.45f * s, 0.015f, 2.25f * s, 0.03f, 0.04f, 0.07f, 0f, alpha = shadowAlpha)
+        }
+        if (isSelected) {
+            drawBox(ec.worldX, 0.025f, ec.worldZ, 1.70f * s, 0.02f, 2.45f * s, 0.39f, 0.52f, 1.0f, 0.85f, alpha = 0.55f)
+        }
+
+        val root = FloatArray(16)
+        Matrix.setIdentityM(root, 0)
+        Matrix.translateM(root, 0, ec.worldX, ec.worldY + p.bobY * s, ec.worldZ)
+        val effectiveRotY = if (is25D) ec.rotationY * 0.45f else ec.rotationY
+        Matrix.rotateM(root, 0, effectiveRotY, 0f, 1f, 0f)
+        Matrix.scaleM(root, 0, s, s, if (is25D) s * 0.72f else s)
+
+        fun renderVehiclePass(isOutlinePass: Boolean) {
+            if (isOutlinePass) beginOutlinePass() else if (outlinePassActive) endOutlinePass()
+
+            val chassis = root.clone()
+            Matrix.rotateM(chassis, 0, p.torsoLean, 1f, 0f, 0f)
+            // Lower body & upper cabin
+            drawMatrixBox(chassis, 0f, 0.52f, 0f, 1.18f, 0.52f, 2.05f, bodyR, bodyG, bodyB)
+            drawMatrixBox(chassis, 0f, 1.02f, -0.10f, 1.06f, 0.56f, 1.28f, secR, secG, secB)
+            if (!isOutlinePass) {
+                // Windshield & headlights
+                drawMatrixBox(chassis, 0f, 1.02f, 0.56f, 0.92f, 0.38f, 0.04f, 0.68f, 0.88f, 0.98f, emissive = 0.15f)
+                drawMatrixBox(chassis, -0.38f, 0.54f, 1.04f, 0.20f, 0.14f, 0.05f, 1.0f, 0.94f, 0.62f, emissive = 0.8f)
+                drawMatrixBox(chassis, 0.38f, 0.54f, 1.04f, 0.20f, 0.14f, 0.05f, 1.0f, 0.94f, 0.62f, emissive = 0.8f)
+                drawMatrixBox(chassis, 0f, 1.34f, -0.05f, 0.42f, 0.10f, 0.20f, accR, accG, accB, emissive = 0.45f)
+            }
+            // 4 Rotating Wheels driven by wheelSpinDeg
+            val wheelPositions = listOf(
+                -0.60f to 0.62f, 0.60f to 0.62f,
+                -0.60f to -0.62f, 0.60f to -0.62f
+            )
+            for ((wx, wz) in wheelPositions) {
+                val wM = root.clone()
+                Matrix.translateM(wM, 0, wx, 0.24f, wz)
+                Matrix.rotateM(wM, 0, p.wheelSpinDeg, 1f, 0f, 0f)
+                drawMatrixBox(wM, 0f, 0f, 0f, 0.16f, 0.44f, 0.44f, 0.10f, 0.11f, 0.14f)
+                if (!isOutlinePass) {
+                    drawMatrixBox(wM, if (wx < 0f) -0.085f else 0.085f, 0f, 0f, 0.02f, 0.20f, 0.20f, 0.78f, 0.80f, 0.85f)
+                }
+            }
+        }
+
+        if (drawOutlines) {
+            renderVehiclePass(isOutlinePass = true)
+            endOutlinePass()
+        }
+        renderVehiclePass(isOutlinePass = false)
     }
 
     private fun drawAnimalEyes(
