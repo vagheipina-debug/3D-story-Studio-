@@ -1,6 +1,7 @@
 package com.example.script
 
 import com.example.audio.HindiTextProcessor
+import com.example.audio.ProceduralSfxEngine
 import com.example.model.AnimationState
 import com.example.model.AudioAsset
 import com.example.model.CameraMovement
@@ -14,6 +15,7 @@ import com.example.model.ScriptDiagnostic
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.model.TransitionType
+import com.example.model.VfxType
 import kotlin.math.abs
 
 sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
@@ -55,7 +57,18 @@ sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
         val raw: String,
         val audioFileName: String,
         val volume: Float?,
-        val startSec: Float?
+        val startSec: Float?,
+        val attachToPreviousTake: Boolean = false
+    ) : ScriptStatement(line, raw)
+
+    data class VfxCmd(
+        val line: Int,
+        val raw: String,
+        val vfxName: String,
+        val targetName: String?,
+        val durationSec: Float?,
+        val startSec: Float?,
+        val attachToPreviousTake: Boolean = false
     ) : ScriptStatement(line, raw)
 
     data class MusicCmd(
@@ -105,9 +118,15 @@ data class ScriptCompilationResult(
 object ScriptEngine {
 
     private val KNOWN_KEYWORDS = setOf(
-        "SCENE", "CAM", "CAMERA", "CHARACTER", "ANIMATION", "EXPRESSION",
-        "SFX", "MUSIC", "SUBTITLE", "WAIT", "TRANSITION"
+        "SCENE", "CAM", "CAMERA", "CHARACTER", "ANIMATION", "ACTION", "EXPRESSION",
+        "VFX", "SFX", "MUSIC", "SUBTITLE", "WAIT", "TRANSITION"
     )
+
+    private val STANDALONE_LOCOMOTION_TAGS = setOf(
+        "RUN", "RUNNING", "SPRINT", "WALK", "WALKING", "IDLE"
+    )
+
+    private val INLINE_TAG_REGEX = Regex("\\[([^\\]]+)\\]")
 
     const val DEFAULT_PAUSE_BUFFER_SEC = 0.25f
 
@@ -140,24 +159,50 @@ object ScriptEngine {
                 return@forEachIndexed
             }
 
-            val closeBracket = findMatchingBracket(trimmed)
-            if (closeBracket < 0) {
-                diagnostics.add(
-                    ScriptDiagnostic(
-                        lineNumber = lineNumber,
-                        severity = DiagnosticSeverity.ERROR,
-                        message = "Missing closing ']' bracket in stage direction.",
-                        snippet = trimmed
-                    )
-                )
-                return@forEachIndexed
+            // Extract one or more chained leading [TAG] blocks on the same line, e.g.:
+            // [SHERU, run, position=(4,0,0), duration=2.0s] [VFX: DUST] [SFX: WHOOSH]: "Raju, ruko!"
+            val leadingBlocks = mutableListOf<String>()
+            var posIdx = 0
+            while (posIdx < trimmed.length) {
+                while (posIdx < trimmed.length && trimmed[posIdx].isWhitespace()) posIdx++
+                if (posIdx < trimmed.length && trimmed[posIdx] == '[') {
+                    val relClose = findMatchingBracket(trimmed.substring(posIdx))
+                    if (relClose < 0) {
+                        diagnostics.add(
+                            ScriptDiagnostic(
+                                lineNumber = lineNumber,
+                                severity = DiagnosticSeverity.ERROR,
+                                message = "Missing closing ']' bracket in stage direction.",
+                                snippet = trimmed
+                            )
+                        )
+                        return@forEachIndexed
+                    }
+                    val blockContent = trimmed.substring(posIdx + 1, posIdx + relClose).trim()
+                    leadingBlocks.add(blockContent)
+                    posIdx += relClose + 1
+                } else {
+                    break
+                }
             }
 
-            val inside = trimmed.substring(1, closeBracket).trim()
-            val remainder = trimmed.substring(closeBracket + 1).trim()
-            val dialogueText = parseDialogueSuffix(remainder, lineNumber, trimmed, diagnostics)
+            val remainder = trimmed.substring(posIdx).trim()
+            val rawDialogueText = parseDialogueSuffix(remainder, lineNumber, trimmed, diagnostics)
 
-            if (inside.isEmpty()) {
+            // Also extract any embedded [VFX: ...], [SFX: ...], [ACTION: ...], [CAM: ...], [RUN] tags inside quotes
+            // and strip them completely from dialogue/subtitles so tags are NEVER spoken or displayed.
+            val embeddedTags = mutableListOf<String>()
+            val dialogueText = rawDialogueText?.let { rawDlg ->
+                INLINE_TAG_REGEX.findAll(rawDlg).forEach { match ->
+                    val tagBody = match.groupValues[1].trim()
+                    if (tagBody.isNotEmpty()) embeddedTags.add(tagBody)
+                }
+                HindiTextProcessor.normalizeUnicodeNfc(
+                    HindiTextProcessor.stripStageDirections(rawDlg)
+                ).ifBlank { null }
+            }
+
+            if (leadingBlocks.isEmpty() || leadingBlocks.first().isEmpty()) {
                 diagnostics.add(
                     ScriptDiagnostic(
                         lineNumber = lineNumber,
@@ -169,10 +214,94 @@ object ScriptEngine {
                 return@forEachIndexed
             }
 
-            // Split pipe-delimited secondary metadata (e.g. "SHERU, confident | audio: sheru_01.wav")
-            val pipeParts = splitTopLevel(inside, '|')
-            val head = pipeParts[0].trim()
-            val pipeAudio = extractPipeAudio(pipeParts.drop(1), lineNumber, trimmed, diagnostics)
+            // Parse primary block (index 0) and any companion chained/embedded blocks on the same line
+            val hasPrimaryCharacterTake = leadingBlocks.any { block ->
+                val headPart = splitTopLevel(block, '|').firstOrNull()?.trim().orEmpty()
+                val cIdx = findCommandColon(headPart)
+                if (cIdx > 0) {
+                    val kw = headPart.substring(0, cIdx).trim().uppercase()
+                    kw in setOf("CHARACTER", "ANIMATION", "ACTION", "EXPRESSION")
+                } else {
+                    true
+                }
+            }
+
+            // Order blocks so CAM/SCENE come first, then primary CHARACTER/ACTION (receiving dialogueText),
+            // then attached VFX/SFX companion tags sharing the exact same timestamp!
+            val allTagBlocks = leadingBlocks + embeddedTags
+            val primaryDialogueIndex = allTagBlocks.indexOfFirst { block ->
+                val headPart = splitTopLevel(block, '|').firstOrNull()?.trim().orEmpty()
+                val cIdx = findCommandColon(headPart)
+                if (cIdx > 0) {
+                    val kw = headPart.substring(0, cIdx).trim().uppercase()
+                    kw in setOf("CHARACTER", "ANIMATION", "ACTION", "EXPRESSION", "SUBTITLE")
+                } else {
+                    true
+                }
+            }.let { if (it >= 0) it else 0 }
+
+            val orderedIndices = allTagBlocks.indices.sortedBy { i ->
+                val headPart = splitTopLevel(allTagBlocks[i], '|').firstOrNull()?.trim().orEmpty()
+                val cIdx = findCommandColon(headPart)
+                val kw = if (cIdx > 0) headPart.substring(0, cIdx).trim().uppercase() else ""
+                when {
+                    kw == "SCENE" -> 0
+                    kw == "CAM" || kw == "CAMERA" -> 1
+                    i == primaryDialogueIndex -> 2
+                    kw == "VFX" || kw == "SFX" -> 3
+                    else -> 2
+                }
+            }
+
+            for (blockIdx in orderedIndices) {
+                val inside = allTagBlocks[blockIdx]
+                if (inside.isEmpty()) continue
+                val blockDialogue = if (blockIdx == primaryDialogueIndex) dialogueText else null
+                val attachCompanion = hasPrimaryCharacterTake && blockIdx != primaryDialogueIndex
+
+                // Split pipe-delimited secondary metadata (e.g. "SHERU, confident | audio: sheru_01.wav")
+                val pipeParts = splitTopLevel(inside, '|')
+                val head = pipeParts[0].trim()
+                val pipeAudio = extractPipeAudio(pipeParts.drop(1), lineNumber, trimmed, diagnostics)
+
+                parseBracketBlock(
+                    head = head,
+                    pipeAudio = pipeAudio,
+                    dialogueText = blockDialogue,
+                    attachCompanion = attachCompanion,
+                    lineNumber = lineNumber,
+                    trimmed = trimmed,
+                    statements = statements,
+                    diagnostics = diagnostics
+                )
+            }
+        }
+
+        // Semantic validation & deterministic timeline compilation
+        val events = compileStatements(
+            statements = statements,
+            characters = characters,
+            audioAssets = audioAssets,
+            diagnostics = diagnostics,
+            pauseBufferSec = pauseBufferSec.coerceIn(0f, 1.5f)
+        )
+        return ScriptCompilationResult(
+            statements = statements,
+            events = events,
+            diagnostics = diagnostics.sortedBy { it.lineNumber }
+        )
+    }
+
+    private fun parseBracketBlock(
+        head: String,
+        pipeAudio: String?,
+        dialogueText: String?,
+        attachCompanion: Boolean,
+        lineNumber: Int,
+        trimmed: String,
+        statements: MutableList<ScriptStatement>,
+        diagnostics: MutableList<ScriptDiagnostic>
+    ) {
 
             val colonIndex = findCommandColon(head)
             if (colonIndex > 0) {
@@ -217,12 +346,12 @@ object ScriptEngine {
                     }
 
                     "CHARACTER", "ANIMATION", "EXPRESSION" -> {
-                        val charName = positional.getOrNull(0) ?: params["character"]
+                        val charName = positional.getOrNull(0) ?: params["character"] ?: params["target"]
                         if (charName.isNullOrBlank()) {
                             diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "$keyword requires a character name.", trimmed))
                         } else {
-                            val pos = parseVec3(params["position"] ?: params["pos"])
-                            val animArg = if (keyword == "EXPRESSION") null else positional.getOrNull(1) ?: params["animation"]
+                            val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+                            val animArg = if (keyword == "EXPRESSION") null else positional.getOrNull(1) ?: params["animation"] ?: params["action"]
                             val exprArg = if (keyword == "EXPRESSION") positional.getOrNull(1) else params["expression"]
                             statements.add(
                                 ScriptStatement.CharacterActionCmd(
@@ -243,10 +372,64 @@ object ScriptEngine {
                         }
                     }
 
+                    "ACTION" -> {
+                        // Supports both [ACTION: RUN, target=SHERU, position=(4,0,0)] and [ACTION: SHERU, run, position=(4,0,0)]
+                        val firstPos = positional.getOrNull(0)
+                        val secondPos = positional.getOrNull(1)
+                        val firstIsAnim = firstPos != null && AnimationState.fromScriptName(firstPos) != null
+                        val charName = when {
+                            !params["target"].isNullOrBlank() -> params["target"]!!
+                            !params["character"].isNullOrBlank() -> params["character"]!!
+                            !firstIsAnim && !firstPos.isNullOrBlank() -> firstPos
+                            else -> "" // Resolves to active / first character during compilation
+                        }
+                        val animArg = when {
+                            firstIsAnim -> firstPos
+                            !secondPos.isNullOrBlank() -> secondPos
+                            else -> params["animation"] ?: params["action"]
+                        }
+                        val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+                        statements.add(
+                            ScriptStatement.CharacterActionCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                characterName = charName,
+                                actionName = animArg,
+                                expressionName = params["expression"],
+                                audioFileName = pipeAudio ?: params["audio"],
+                                dialogueText = dialogueText,
+                                posX = pos?.first,
+                                posY = pos?.second,
+                                posZ = pos?.third,
+                                durationSec = parseDurationSeconds(params["duration"]),
+                                startSec = parseDurationSeconds(params["start"])
+                            )
+                        )
+                    }
+
+                    "VFX" -> {
+                        val vfxName = positional.getOrNull(0) ?: params["type"] ?: params["effect"]
+                        if (vfxName.isNullOrBlank()) {
+                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "VFX requires an effect name (e.g. DUST, SWEAT, SPEED_LINES, SPARKS).", trimmed))
+                        } else {
+                            statements.add(
+                                ScriptStatement.VfxCmd(
+                                    line = lineNumber,
+                                    raw = trimmed,
+                                    vfxName = vfxName,
+                                    targetName = params["target"] ?: params["character"] ?: positional.getOrNull(1),
+                                    durationSec = parseDurationSeconds(params["duration"]),
+                                    startSec = parseDurationSeconds(params["start"]),
+                                    attachToPreviousTake = attachCompanion
+                                )
+                            )
+                        }
+                    }
+
                     "SFX" -> {
-                        val file = positional.getOrNull(0) ?: params["audio"] ?: params["file"]
+                        val file = positional.getOrNull(0) ?: params["audio"] ?: params["file"] ?: params["type"]
                         if (file.isNullOrBlank()) {
-                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SFX requires an audio filename.", trimmed))
+                            diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "SFX requires an audio filename or preset (e.g. WHOOSH, TRAIN_HORN, GASP, THUD).", trimmed))
                         } else {
                             statements.add(
                                 ScriptStatement.SfxCmd(
@@ -254,7 +437,8 @@ object ScriptEngine {
                                     raw = trimmed,
                                     audioFileName = file,
                                     volume = params["volume"]?.toFloatOrNull(),
-                                    startSec = parseDurationSeconds(params["start"])
+                                    startSec = parseDurationSeconds(params["start"]),
+                                    attachToPreviousTake = attachCompanion
                                 )
                             )
                         }
@@ -321,7 +505,7 @@ object ScriptEngine {
                                 ScriptDiagnostic(
                                     lineNumber = lineNumber,
                                     severity = DiagnosticSeverity.ERROR,
-                                    message = "Unsupported command '$keyword'. Supported: SCENE, CAM, CHARACTER, ANIMATION, EXPRESSION, SFX, MUSIC, SUBTITLE, WAIT, TRANSITION.",
+                                    message = "Unsupported command '$keyword'. Supported: SCENE, CAM, CHARACTER, ANIMATION, ACTION, EXPRESSION, VFX, SFX, MUSIC, SUBTITLE, WAIT, TRANSITION.",
                                     snippet = trimmed
                                 )
                             )
@@ -330,22 +514,42 @@ object ScriptEngine {
                 }
             } else {
                 // Character shorthand syntax: [SHERU, confident, position=(1,0,2) | audio: sheru_01.wav]: "Dialogue"
+                // OR standalone locomotion shorthand: [RUN] / [RUN, target=SHERU, position=(4,0,0)] / [WALK]
                 val tokens = splitTopLevel(head, ',').map { it.trim() }.filter { it.isNotEmpty() }
                 val params = parseKeyValues(tokens)
                 val positional = tokens.filter { !it.contains("=") }
-                val charName = positional.getOrNull(0)
-                if (charName.isNullOrBlank()) {
+                val firstTok = positional.getOrNull(0)
+                if (firstTok.isNullOrBlank()) {
                     diagnostics.add(
                         ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "Expected character name or command inside brackets.", trimmed)
                     )
-                } else {
-                    val pos = parseVec3(params["position"] ?: params["pos"])
+                } else if (firstTok.uppercase() in STANDALONE_LOCOMOTION_TAGS) {
+                    val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+                    val targetChar = params["target"] ?: params["character"] ?: positional.getOrNull(1) ?: ""
                     statements.add(
                         ScriptStatement.CharacterActionCmd(
                             line = lineNumber,
                             raw = trimmed,
-                            characterName = charName,
-                            actionName = positional.getOrNull(1) ?: params["animation"],
+                            characterName = targetChar,
+                            actionName = firstTok,
+                            expressionName = params["expression"],
+                            audioFileName = pipeAudio ?: params["audio"],
+                            dialogueText = dialogueText,
+                            posX = pos?.first,
+                            posY = pos?.second,
+                            posZ = pos?.third,
+                            durationSec = parseDurationSeconds(params["duration"]),
+                            startSec = parseDurationSeconds(params["start"])
+                        )
+                    )
+                } else {
+                    val pos = parseVec3(params["position"] ?: params["pos"] ?: params["to"])
+                    statements.add(
+                        ScriptStatement.CharacterActionCmd(
+                            line = lineNumber,
+                            raw = trimmed,
+                            characterName = firstTok,
+                            actionName = positional.getOrNull(1) ?: params["animation"] ?: params["action"],
                             expressionName = params["expression"],
                             audioFileName = pipeAudio ?: params["audio"],
                             dialogueText = dialogueText,
@@ -358,21 +562,6 @@ object ScriptEngine {
                     )
                 }
             }
-        }
-
-        // Semantic validation & deterministic timeline compilation
-        val events = compileStatements(
-            statements = statements,
-            characters = characters,
-            audioAssets = audioAssets,
-            diagnostics = diagnostics,
-            pauseBufferSec = pauseBufferSec.coerceIn(0f, 1.5f)
-        )
-        return ScriptCompilationResult(
-            statements = statements,
-            events = events,
-            diagnostics = diagnostics.sortedBy { it.lineNumber }
-        )
     }
 
     private fun compileStatements(
@@ -408,9 +597,13 @@ object ScriptEngine {
             }
         }
 
-        // Track last scene/camera events so their durations extend cleanly to the next switch
+        // Track last scene/camera/VFX/take events so durations and companion tags sync cleanly
         var lastSceneIdx: Int? = null
         var lastCamIdx: Int? = null
+        var lastPendingVfxIdx: Int? = null
+        var lastTakeStartSec = 0f
+        var lastTakeDurationSec = 1.6f
+        var lastActiveCharacterName: String? = characters.firstOrNull()?.name
 
         for (stmt in statements) {
             when (stmt) {
@@ -519,7 +712,8 @@ object ScriptEngine {
 
                 is ScriptStatement.CharacterActionCmd -> {
                     val start = stmt.startSec ?: cursorSec
-                    val character = resolveCharacter(stmt.characterName)
+                    val effectiveCharQuery = stmt.characterName.ifBlank { lastActiveCharacterName.orEmpty() }
+                    val character = resolveCharacter(effectiveCharQuery)
                     if (character == null) {
                         diagnostics.add(
                             ScriptDiagnostic(
@@ -531,6 +725,7 @@ object ScriptEngine {
                         )
                         continue
                     }
+                    lastActiveCharacterName = character.name
 
                     var animation: AnimationState? = null
                     if (!stmt.actionName.isNullOrBlank()) {
@@ -590,6 +785,18 @@ object ScriptEngine {
                         }
                     }
 
+                    // Lock preceding [VFX: ...] tag at this take's start timestamp to the take duration
+                    lastPendingVfxIdx?.let { vIdx ->
+                        val vEv = events[vIdx]
+                        if (abs(vEv.startTimeSec - start) <= 0.05f) {
+                            events[vIdx] = vEv.copy(
+                                durationSec = takeDuration,
+                                characterName = vEv.characterName ?: character.name
+                            )
+                        }
+                        lastPendingVfxIdx = null
+                    }
+
                     events.add(
                         TimelineEvent(
                             id = nextId("char"),
@@ -626,58 +833,100 @@ object ScriptEngine {
                     if (!stmt.dialogueText.isNullOrBlank()) {
                         val cleanSubtitle = HindiTextProcessor.normalizeUnicodeNfc(
                             HindiTextProcessor.stripStageDirections(stmt.dialogueText)
-                        ).ifBlank { HindiTextProcessor.normalizeUnicodeNfc(stmt.dialogueText) }
-                        events.add(
-                            TimelineEvent(
-                                id = nextId("sub"),
-                                trackType = TrackType.SUBTITLE,
-                                label = "${character.name}: $cleanSubtitle",
-                                startTimeSec = start,
-                                durationSec = takeDuration,
-                                characterName = character.name,
-                                subtitleText = cleanSubtitle,
-                                sourceLine = stmt.line
-                            )
                         )
+                        if (cleanSubtitle.isNotBlank()) {
+                            events.add(
+                                TimelineEvent(
+                                    id = nextId("sub"),
+                                    trackType = TrackType.SUBTITLE,
+                                    label = "${character.name}: $cleanSubtitle",
+                                    startTimeSec = start,
+                                    durationSec = takeDuration,
+                                    characterName = character.name,
+                                    subtitleText = cleanSubtitle,
+                                    sourceLine = stmt.line
+                                )
+                            )
+                        }
                     }
 
+                    lastTakeStartSec = start
+                    lastTakeDurationSec = takeDuration
+
                     // Advance cursor sequentially by exact audio duration + configurable pause buffer
+                    val isExplicitMovement = (stmt.posX != null || stmt.posZ != null) &&
+                        (animation == AnimationState.WALK || animation == AnimationState.RUN)
                     val shouldAdvance = stmt.dialogueText != null ||
                         stmt.audioFileName != null ||
-                        stmt.durationSec != null
+                        stmt.durationSec != null ||
+                        isExplicitMovement
                     if (shouldAdvance && stmt.startSec == null) {
                         cursorSec = start + takeDuration + stepPause
                     }
                 }
 
-                is ScriptStatement.SfxCmd -> {
-                    val start = stmt.startSec ?: cursorSec
-                    val asset = resolveAudio(stmt.audioFileName)
-                    if (asset == null) {
+                is ScriptStatement.VfxCmd -> {
+                    val vfx = VfxType.fromScriptName(stmt.vfxName)
+                    if (vfx == null) {
                         diagnostics.add(
                             ScriptDiagnostic(
                                 stmt.line,
                                 DiagnosticSeverity.WARNING,
-                                "Missing SFX file '${stmt.audioFileName}' — add it in the Audio Library.",
+                                "Unknown VFX '${stmt.vfxName}'. Supported: DUST, SWEAT, SPEED_LINES, SPARKS.",
+                                stmt.raw
+                            )
+                        )
+                        continue
+                    }
+                    val targetChar = stmt.targetName?.let { resolveCharacter(it)?.name ?: it }
+                        ?: lastActiveCharacterName
+                    val start = stmt.startSec ?: if (stmt.attachToPreviousTake) lastTakeStartSec else cursorSec
+                    val dur = stmt.durationSec ?: if (stmt.attachToPreviousTake) lastTakeDurationSec else 1.8f
+                    events.add(
+                        TimelineEvent(
+                            id = nextId("vfx"),
+                            trackType = TrackType.VFX,
+                            label = if (targetChar != null) "VFX: ${vfx.displayName} ($targetChar)" else "VFX: ${vfx.displayName}",
+                            startTimeSec = start,
+                            durationSec = dur,
+                            characterName = targetChar,
+                            vfxType = vfx,
+                            sourceLine = stmt.line
+                        )
+                    )
+                    lastPendingVfxIdx = if (!stmt.attachToPreviousTake && stmt.durationSec == null) events.lastIndex else null
+                }
+
+                is ScriptStatement.SfxCmd -> {
+                    val start = stmt.startSec ?: if (stmt.attachToPreviousTake) lastTakeStartSec else cursorSec
+                    val asset = resolveAudio(stmt.audioFileName)
+                    val proceduralPreset = if (asset == null) ProceduralSfxEngine.resolvePreset(stmt.audioFileName) else null
+                    if (asset == null && proceduralPreset == null) {
+                        diagnostics.add(
+                            ScriptDiagnostic(
+                                stmt.line,
+                                DiagnosticSeverity.WARNING,
+                                "Missing SFX file '${stmt.audioFileName}' — add it in the Audio Library or use a built-in SFX tag (WHOOSH, TRAIN_HORN, GASP, THUD).",
                                 stmt.raw
                             )
                         )
                     }
-                    val dur = asset?.effectiveDurationSec ?: 1.0f
+                    val dur = asset?.effectiveDurationSec ?: proceduralPreset?.defaultDurationSec ?: 1.0f
                     events.add(
                         TimelineEvent(
                             id = nextId("sfx"),
                             trackType = TrackType.SFX,
-                            label = asset?.fileName ?: stmt.audioFileName,
+                            label = asset?.fileName ?: proceduralPreset?.displayName ?: stmt.audioFileName,
                             startTimeSec = start,
                             durationSec = dur,
                             audioFileName = asset?.fileName ?: stmt.audioFileName,
-                            volume = stmt.volume ?: asset?.volume ?: 0.9f,
+                            sfxPreset = proceduralPreset?.name,
+                            volume = stmt.volume ?: asset?.volume ?: proceduralPreset?.defaultVolume ?: 0.9f,
                             sourceLine = stmt.line
                         )
                     )
-                    // SFX overlaps or nudges cursor slightly so dramatic beats breathe
-                    if (stmt.startSec == null) {
+                    // Standalone SFX nudges cursor slightly; companion SFX on a dialogue/action line overlaps cleanly
+                    if (stmt.startSec == null && !stmt.attachToPreviousTake) {
                         cursorSec = start + (dur * 0.65f).coerceIn(0.35f, 1.2f)
                     }
                 }

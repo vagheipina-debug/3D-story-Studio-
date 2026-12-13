@@ -45,7 +45,11 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.sin
 
 data class ExportProgress(
     val fraction: Float,
@@ -219,6 +223,10 @@ class VideoExporter(
                     frameBitmap.copyPixelsFromBuffer(readBuffer)
                     // Flip vertically because OpenGL origin is bottom-left
                     flipBitmapVerticallyInPlace(frameBitmap, pixels, flippedRow)
+
+                    if (eval.speedLinesIntensity > 0.01f) {
+                        drawSpeedLinesOnBitmap(frameBitmap, eval.speedLinesIntensity, eval.timeSec)
+                    }
 
                     if (settings.burnSubtitles && project.subtitleStyle.visible && !eval.activeSubtitle.isNullOrBlank()) {
                         drawSubtitleOnBitmap(
@@ -560,6 +568,37 @@ class VideoExporter(
         }
         layout.draw(canvas)
         canvas.restore()
+    }
+
+    private fun drawSpeedLinesOnBitmap(bitmap: Bitmap, intensity: Float, timeSec: Float) {
+        val canvas = Canvas(bitmap)
+        val cx = bitmap.width * 0.5f
+        val cy = bitmap.height * 0.5f
+        val maxRadius = hypot(cx, cy)
+        val scaleFactor = bitmap.width / 360f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        val lineCount = 28
+        for (i in 0 until lineCount) {
+            val angle = (i.toFloat() / lineCount) * (2f * PI.toFloat())
+            val flicker = ((sin(timeSec * 19f + i * 2.3f) + 1f) * 0.5f)
+            val startR = maxRadius * (0.44f + flicker * 0.22f)
+            val endR = maxRadius * 1.06f
+            val dirX = cos(angle)
+            val dirY = sin(angle)
+            val alphaInt = ((intensity * (0.28f + 0.52f * flicker)).coerceIn(0f, 0.85f) * 255f).toInt()
+            paint.color = Color.argb(alphaInt, 255, 255, 255)
+            paint.strokeWidth = (1.8f + flicker * 2.6f) * scaleFactor
+            canvas.drawLine(
+                cx + dirX * startR,
+                cy + dirY * startR,
+                cx + dirX * endR,
+                cy + dirY * endR,
+                paint
+            )
+        }
     }
 
     private class OffscreenEglContext(width: Int, height: Int) {

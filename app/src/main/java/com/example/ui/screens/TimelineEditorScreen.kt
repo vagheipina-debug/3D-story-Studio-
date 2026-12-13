@@ -133,6 +133,7 @@ fun TimelineEditorScreen(
             )
         }
         list.add(TimelineTrackRowSpec("dialogue", "Dialogue", TrackDialogueColor, project.timelineEvents.filter { it.trackType == TrackType.DIALOGUE }))
+        list.add(TimelineTrackRowSpec("vfx", "VFX", TrackCameraColor, project.timelineEvents.filter { it.trackType == TrackType.VFX }))
         list.add(TimelineTrackRowSpec("sfx", "SFX", TrackSfxColor, project.timelineEvents.filter { it.trackType == TrackType.SFX }))
         list.add(TimelineTrackRowSpec("music", "Music", TrackMusicColor, project.timelineEvents.filter { it.trackType == TrackType.MUSIC }))
         list.add(TimelineTrackRowSpec("subtitle", "Subtitles", TrackSubtitleColor, project.timelineEvents.filter { it.trackType == TrackType.SUBTITLE }))

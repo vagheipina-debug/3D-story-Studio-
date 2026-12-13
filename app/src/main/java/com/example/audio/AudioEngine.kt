@@ -858,6 +858,7 @@ class AudioStudioEngine(private val context: Context) {
         val mixFloat = FloatArray(totalFrames)
 
         val anySolo = project.audioAssets.any { it.solo }
+        val handledUploadedSfxIds = mutableSetOf<String>()
         val audioEvents = project.timelineEvents.filter {
             it.trackType == TrackType.DIALOGUE ||
                 it.trackType == TrackType.SFX ||
@@ -877,6 +878,9 @@ class AudioStudioEngine(private val context: Context) {
                 pcmCache[file.absolutePath] = it
             }
             if (pcm.samples.isEmpty()) continue
+            if (ev.trackType == TrackType.SFX) {
+                handledUploadedSfxIds.add(ev.id)
+            }
 
             val eventVol = ev.volume * asset.volume *
                 (if (ev.trackType == TrackType.MUSIC) musicVolumeMultiplier else 1f)
@@ -913,6 +917,18 @@ class AudioStudioEngine(private val context: Context) {
                 val sampleVal = (pcm.samples[srcIdx] / 32768f) * eventVol * fadeIn * fadeOut
                 mixFloat[dst] += sampleVal
             }
+        }
+
+        // Mix automatic velocity-synced footsteps & procedural [SFX: ...] cues cleanly underneath dialogue
+        if (!anySolo) {
+            ProceduralSfxEngine.mixProceduralSfxAndFootsteps(
+                project = project,
+                mixFloat = mixFloat,
+                sampleRate = MIX_SAMPLE_RATE,
+                startTimeSec = startTimeSec,
+                endTimeSec = endTimeSec,
+                handledUploadedSfxEventIds = handledUploadedSfxIds
+            )
         }
 
         // Soft limiter to prevent digital clipping

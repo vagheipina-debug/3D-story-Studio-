@@ -16,12 +16,16 @@ import com.example.model.SceneColorPalette
 import com.example.model.SceneProp
 import com.example.model.StoryProject
 import com.example.model.StyleRenderConfig
+import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.model.TransitionType
+import com.example.model.VfxType
 import com.example.model.WeatherPreset
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 
 data class Vec3(val x: Float, val y: Float, val z: Float) {
@@ -45,6 +49,31 @@ data class CharacterPose(
     val rightLegPitch: Float = 0f
 )
 
+data class CharacterKinematics(
+    val worldX: Float,
+    val worldY: Float,
+    val worldZ: Float,
+    val rotationY: Float,
+    val velX: Float,
+    val velZ: Float,
+    val horizontalSpeed: Float,
+    val isWalking: Boolean,
+    val isRunning: Boolean,
+    val stridePhase: Float,
+    val activeEvent: TimelineEvent?,
+    val lastCompletedAnim: AnimationState?,
+    val lastLocomotionEndSec: Float,
+    val lastLocomotionAnim: AnimationState?,
+    val activeExpr: FacialExpression,
+    val activeEasing: AnimationEasing,
+    val activeIntensity: Float,
+    val holdPose: Boolean,
+    val localPoseTime: Float,
+    val prevAnim: AnimationState,
+    val rawActiveAnim: AnimationState,
+    val animBlend: Float
+)
+
 data class EvaluatedCharacter(
     val profile: CharacterProfile,
     val worldX: Float,
@@ -54,7 +83,13 @@ data class EvaluatedCharacter(
     val animation: AnimationState,
     val expression: FacialExpression,
     val pose: CharacterPose,
-    val mouthOpen: Float
+    val mouthOpen: Float,
+    val horizontalSpeed: Float = 0f,
+    val velX: Float = 0f,
+    val velZ: Float = 0f,
+    val stridePhase: Float = 0f,
+    val isWalking: Boolean = false,
+    val isRunning: Boolean = false
 )
 
 data class EvaluatedCamera(
@@ -78,6 +113,9 @@ data class EvaluatedSceneFrame(
     val activeSpeaker: String?,
     val activeWordStart: Int = -1,
     val activeWordEnd: Int = -1,
+    val vfxParticles: List<VfxParticle3D> = emptyList(),
+    val speedLinesIntensity: Float = 0f,
+    val activeVfxTypes: Set<VfxType> = emptySet(),
     val transitionFadeAlpha: Float,
     val selectedCharacterId: String? = null,
     val showGrid: Boolean = true,
@@ -89,6 +127,10 @@ data class EvaluatedSceneFrame(
  * Guarantees identical visuals in live preview, scrubbing, and offline MP4 video export.
  */
 object SceneEvaluator {
+
+    const val WALK_SPEED_THRESHOLD = 1.85f // 0 < speed <= 1.85 u/s -> walk; speed > 1.85 u/s -> run
+    const val STOP_SPEED_EPSILON = 0.04f   // Speeds <= 0.04 u/s are treated as arrived / stopped
+    const val ARRIVAL_BLEND_SEC = 0.24f    // Smooth blend duration back to idle upon arrival
 
     fun evaluate(
         project: StoryProject,
@@ -179,6 +221,9 @@ object SceneEvaluator {
             activeWord.charEnd.coerceIn(safeWordStart, subtitleText.length)
         } else -1
 
+        // 5b. Deterministic 3D VFX Particles (run foot dust, sweat, sparks) & Speed Lines overlay
+        val vfxState = VfxParticleSystem.evaluate(project, evaluatedChars, timeSec)
+
         return EvaluatedSceneFrame(
             timeSec = timeSec,
             environment = activeEnv,
@@ -193,6 +238,9 @@ object SceneEvaluator {
             activeSpeaker = activeSpeakerName,
             activeWordStart = safeWordStart,
             activeWordEnd = safeWordEnd,
+            vfxParticles = vfxState.particles,
+            speedLinesIntensity = vfxState.speedLinesIntensity,
+            activeVfxTypes = vfxState.activeVfxTypes,
             transitionFadeAlpha = fadeAlpha,
             selectedCharacterId = selectedCharacterId,
             showGrid = showGrid,
@@ -216,7 +264,8 @@ object SceneEvaluator {
             1f
         }
         return chars.map { ch ->
-            if (ch.profile.id == speaker.profile.id) {
+            // Do not override a moving character's travel heading while walking or running
+            if (ch.profile.id == speaker.profile.id || ch.horizontalSpeed > STOP_SPEED_EPSILON || ch.isRunning || ch.isWalking) {
                 ch
             } else {
                 val dx = speaker.worldX - ch.worldX
@@ -224,7 +273,7 @@ object SceneEvaluator {
                 if (dx * dx + dz * dz < 0.04f) {
                     ch
                 } else {
-                    val desiredYaw = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                    val desiredYaw = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
                     var delta = ((desiredYaw - ch.rotationY + 540f) % 360f) - 180f
                     delta = delta.coerceIn(-48f, 48f)
                     val blendedBodyRot = ch.rotationY + delta * 0.45f * turnWeight
@@ -238,17 +287,50 @@ object SceneEvaluator {
         }
     }
 
-    private fun evaluateCharacter(
-        project: StoryProject,
+    /**
+     * Pure position sampler used for accurate finite-difference horizontal velocity (distance / deltaTime).
+     */
+    private fun samplePositionAt(
         char: CharacterProfile,
-        timeSec: Float,
-        audioEngine: AudioStudioEngine?,
-        activeDialogue: com.example.model.TimelineEvent?
-    ): EvaluatedCharacter {
-        val charEvents = project.timelineEvents
-            .filter { it.trackType == TrackType.CHARACTER && it.characterName.equals(char.name, ignoreCase = true) }
-            .sortedBy { it.startTimeSec }
+        charEvents: List<TimelineEvent>,
+        t: Float
+    ): Vec3 {
+        var wx = char.x
+        var wy = char.y
+        var wz = char.z
+        for (ev in charEvents) {
+            if (t < ev.startTimeSec) break
+            val hasPos = ev.targetX != null || ev.targetY != null || ev.targetZ != null
+            if (t >= ev.endTimeSec) {
+                if (hasPos) {
+                    wx = ev.targetX ?: wx
+                    wy = ev.targetY ?: wy
+                    wz = ev.targetZ ?: wz
+                }
+            } else {
+                if (hasPos) {
+                    val u = ((t - ev.startTimeSec) / ev.durationSec.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+                    val easedU = applyEasing(u, ev.easing)
+                    wx = lerp(wx, ev.targetX ?: wx, easedU)
+                    wy = lerp(wy, ev.targetY ?: wy, easedU)
+                    wz = lerp(wz, ev.targetZ ?: wz, easedU)
+                }
+                break
+            }
+        }
+        return Vec3(wx, wy, wz)
+    }
 
+    /**
+     * Velocity-driven locomotion controller shared by SceneEvaluator, VfxParticleSystem, and ProceduralSfxEngine.
+     * Computes instantaneous horizontal speed (distance / deltaTime), smoothly rotates Y-axis toward the
+     * movement vector, selects idle/walk/run state, and guarantees clean arrival stop when speed == 0.
+     */
+    fun sampleCharacterKinematics(
+        char: CharacterProfile,
+        charEvents: List<TimelineEvent>,
+        timeSec: Float
+    ): CharacterKinematics {
         var wx = char.x
         var wy = char.y
         var wz = char.z
@@ -261,31 +343,54 @@ object SceneEvaluator {
         var activeIntensity = 1.0f
         var holdPose = false
         var localPoseTime = timeSec
+        var activeEvent: TimelineEvent? = null
+        var lastCompletedAnim: AnimationState? = null
+        var lastLocomotionEndSec = -10f
+        var lastLocomotionAnim: AnimationState? = null
+        var moveElapsedSec = 0f
+        var activeHasPosDisplacement = false
 
         for (ev in charEvents) {
             if (timeSec < ev.startTimeSec) break
-            val hasPos = ev.targetX != null || ev.targetZ != null
+            val hasPos = ev.targetX != null || ev.targetY != null || ev.targetZ != null
             if (timeSec >= ev.endTimeSec) {
+                var movedDistSq = 0f
                 if (hasPos) {
                     val nx = ev.targetX ?: wx
                     val ny = ev.targetY ?: wy
                     val nz = ev.targetZ ?: wz
                     val dx = nx - wx
                     val dz = nz - wz
-                    if (dx * dx + dz * dz > 0.01f) {
-                        rotY = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                    movedDistSq = dx * dx + dz * dz
+                    if (movedDistSq > 0.0004f) {
+                        rotY = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
                     }
                     wx = nx; wy = ny; wz = nz
                 }
-                prevAnim = ev.animation ?: prevAnim
-                activeAnim = ev.animation ?: activeAnim
+                val completedAnim = ev.animation ?: activeAnim
+                lastCompletedAnim = completedAnim
+                if (completedAnim == AnimationState.WALK || completedAnim == AnimationState.RUN || movedDistSq > 0.0025f) {
+                    lastLocomotionEndSec = ev.endTimeSec
+                    lastLocomotionAnim = if (completedAnim == AnimationState.RUN ||
+                        (movedDistSq > 0.0025f && sqrtDist(movedDistSq) / ev.durationSec.coerceAtLeast(0.1f) > WALK_SPEED_THRESHOLD)
+                    ) {
+                        AnimationState.RUN
+                    } else {
+                        AnimationState.WALK
+                    }
+                }
+                prevAnim = completedAnim
+                activeAnim = completedAnim
                 activeExpr = ev.expression ?: activeExpr
                 activeEasing = ev.easing
                 activeIntensity = ev.movementIntensity
                 holdPose = ev.holdPose || ev.easing == AnimationEasing.HOLD
                 animBlend = 1f
             } else {
-                val u = ((timeSec - ev.startTimeSec) / ev.durationSec.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+                activeEvent = ev
+                val dur = ev.durationSec.coerceAtLeast(0.1f)
+                val elapsed = (timeSec - ev.startTimeSec).coerceAtLeast(0f)
+                val u = (elapsed / dur).coerceIn(0f, 1f)
                 val easedU = applyEasing(u, ev.easing)
                 if (hasPos) {
                     val nx = ev.targetX ?: wx
@@ -293,8 +398,13 @@ object SceneEvaluator {
                     val nz = ev.targetZ ?: wz
                     val dx = nx - wx
                     val dz = nz - wz
-                    if (dx * dx + dz * dz > 0.01f) {
-                        rotY = Math.toDegrees(kotlin.math.atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                    val distSq = dx * dx + dz * dz
+                    if (distSq > 0.0004f) {
+                        activeHasPosDisplacement = true
+                        val targetYaw = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                        val turnDur = minOf(0.22f, dur * 0.25f).coerceAtLeast(0.05f)
+                        val turnWeight = smoothStep((elapsed / turnDur).coerceIn(0f, 1f))
+                        rotY = lerpAngleDeg(rotY, targetYaw, turnWeight)
                     }
                     wx = lerp(wx, nx, easedU)
                     wy = lerp(wy, ny, easedU)
@@ -309,12 +419,104 @@ object SceneEvaluator {
                 activeEasing = ev.easing
                 activeIntensity = ev.movementIntensity.coerceIn(0.25f, 2.0f)
                 holdPose = ev.holdPose || ev.easing == AnimationEasing.HOLD
-                localPoseTime = timeSec - ev.startTimeSec
-                val blendDur = if (ev.easing == AnimationEasing.SNAPPY_CARTOON) 0.16f else 0.28f
-                animBlend = ((timeSec - ev.startTimeSec) / blendDur).coerceIn(0f, 1f)
+                localPoseTime = elapsed
+                moveElapsedSec = elapsed
+                val blendDur = if (ev.easing == AnimationEasing.SNAPPY_CARTOON) 0.16f else 0.24f
+                animBlend = (elapsed / blendDur).coerceIn(0f, 1f)
                 break
             }
         }
+
+        // Compute true horizontal movement speed (distance / deltaTime) via finite difference
+        val dt = 1f / 60f
+        val (velX, velZ, horizontalSpeed) = if (activeEvent != null && activeHasPosDisplacement) {
+            val tA = (timeSec - dt * 0.5f).coerceAtLeast(activeEvent.startTimeSec)
+            val tB = (timeSec + dt * 0.5f).coerceAtMost(activeEvent.endTimeSec)
+            val span = (tB - tA).coerceAtLeast(0.0001f)
+            val pA = samplePositionAt(char, charEvents, tA)
+            val pB = samplePositionAt(char, charEvents, tB)
+            val vx = (pB.x - pA.x) / span
+            val vz = (pB.z - pA.z) / span
+            Triple(vx, vz, hypot(vx, vz))
+        } else {
+            Triple(0f, 0f, 0f)
+        }
+
+        // Velocity-driven locomotion state resolution:
+        // - speed > walkThreshold (or explicit active [ACTION: RUN] / [RUN] take) -> RUN
+        // - 0 < speed <= walkThreshold (or explicit active in-place WALK take) -> WALK
+        // - speed == 0 (arrived or stationary) -> neither walking nor running
+        val explicitRunActive = activeEvent != null && activeEvent.animation == AnimationState.RUN
+        val explicitWalkActive = activeEvent != null && activeEvent.animation == AnimationState.WALK
+        val isMoving = horizontalSpeed > STOP_SPEED_EPSILON
+
+        val isRunning = when {
+            isMoving && (horizontalSpeed > WALK_SPEED_THRESHOLD || explicitRunActive) -> true
+            !activeHasPosDisplacement && explicitRunActive -> true
+            else -> false
+        }
+        val isWalking = when {
+            isRunning -> false
+            isMoving -> true
+            !activeHasPosDisplacement && explicitWalkActive -> true
+            else -> false
+        }
+
+        val speedMult = char.animationSpeed.coerceIn(0.3f, 2.5f)
+        val stridePhase = when {
+            isRunning -> {
+                val effectiveRunSpeed = if (isMoving) horizontalSpeed else 2.8f
+                val runFreq = (10.6f + (effectiveRunSpeed - WALK_SPEED_THRESHOLD).coerceAtLeast(0f) * 1.15f)
+                    .coerceIn(10.6f, 15.8f)
+                moveElapsedSec * runFreq * speedMult
+            }
+            isWalking -> {
+                val effectiveWalkSpeed = if (isMoving) horizontalSpeed else 1.25f
+                val walkRatio = (effectiveWalkSpeed / WALK_SPEED_THRESHOLD).coerceIn(0.35f, 1.15f)
+                val walkFreq = 4.6f + walkRatio * 3.2f
+                moveElapsedSec * walkFreq * speedMult
+            }
+            else -> 0f
+        }
+
+        return CharacterKinematics(
+            worldX = wx,
+            worldY = wy,
+            worldZ = wz,
+            rotationY = rotY,
+            velX = velX,
+            velZ = velZ,
+            horizontalSpeed = horizontalSpeed,
+            isWalking = isWalking,
+            isRunning = isRunning,
+            stridePhase = stridePhase,
+            activeEvent = activeEvent,
+            lastCompletedAnim = lastCompletedAnim,
+            lastLocomotionEndSec = lastLocomotionEndSec,
+            lastLocomotionAnim = lastLocomotionAnim,
+            activeExpr = activeExpr,
+            activeEasing = activeEasing,
+            activeIntensity = activeIntensity,
+            holdPose = holdPose,
+            localPoseTime = localPoseTime,
+            prevAnim = prevAnim,
+            rawActiveAnim = activeAnim,
+            animBlend = animBlend
+        )
+    }
+
+    private fun evaluateCharacter(
+        project: StoryProject,
+        char: CharacterProfile,
+        timeSec: Float,
+        audioEngine: AudioStudioEngine?,
+        activeDialogue: TimelineEvent?
+    ): EvaluatedCharacter {
+        val charEvents = project.timelineEvents
+            .filter { it.trackType == TrackType.CHARACTER && it.characterName.equals(char.name, ignoreCase = true) }
+            .sortedBy { it.startTimeSec }
+
+        val kin = sampleCharacterKinematics(char, charEvents, timeSec)
 
         val mouthOpen = if (activeDialogue != null) {
             // Strict active-speaker RMS + WordBoundary lip-sync: only the active speaker's mouth moves
@@ -338,30 +540,117 @@ object SceneEvaluator {
                 ?: fallbackSubtitleSpeechEnvelope(project, char.name, timeSec)
         }
 
-        val finalAnim = if (mouthOpen > 0.12f && activeAnim == AnimationState.IDLE) AnimationState.TALK else activeAnim
+        // Velocity-driven animation selection:
+        // - Running / Walking actively driven by movement velocity
+        // - On arrival (speed == 0 after WALK/RUN event ends), smoothly blend back to IDLE (or TALK if speaking)
+        val settledAfterLocomotion = kin.activeEvent == null &&
+            (kin.rawActiveAnim == AnimationState.WALK || kin.rawActiveAnim == AnimationState.RUN ||
+                (kin.lastLocomotionEndSec >= 0f && timeSec >= kin.lastLocomotionEndSec))
+        val finalAnim = when {
+            kin.isRunning -> AnimationState.RUN
+            kin.isWalking -> AnimationState.WALK
+            settledAfterLocomotion && (kin.rawActiveAnim == AnimationState.WALK || kin.rawActiveAnim == AnimationState.RUN) ->
+                if (mouthOpen > 0.12f) AnimationState.TALK else AnimationState.IDLE
+            mouthOpen > 0.12f && kin.rawActiveAnim == AnimationState.IDLE -> AnimationState.TALK
+            else -> kin.rawActiveAnim
+        }
 
         val speed = char.animationSpeed.coerceIn(0.3f, 2.5f)
-        val evalTime = if (holdPose) 0.35f else localPoseTime * speed
-        val targetPose = scalePoseIntensity(computePose(finalAnim, evalTime, mouthOpen), activeIntensity)
-        val pose = if (animBlend < 0.99f && prevAnim != finalAnim) {
-            val prevPose = computePose(prevAnim, evalTime, mouthOpen)
-            val blendWeight = applyEasing(animBlend, activeEasing)
-            lerpPose(prevPose, targetPose, blendWeight)
-        } else {
-            targetPose
+        val evalTime = if (kin.holdPose) 0.35f else kin.localPoseTime * speed
+        val rawTargetPose = when {
+            kin.isRunning -> computeRunPose(kin.stridePhase, kin.horizontalSpeed)
+            kin.isWalking -> computeWalkPose(kin.stridePhase, kin.horizontalSpeed)
+            else -> computePose(finalAnim, evalTime, mouthOpen)
+        }
+        val targetPose = scalePoseIntensity(rawTargetPose, kin.activeIntensity)
+
+        // Smooth blend back to IDLE breathing/subtle sway immediately upon arrival (speed == 0)
+        val sinceArrival = timeSec - kin.lastLocomotionEndSec
+        val pose = when {
+            !kin.isRunning && !kin.isWalking && kin.activeEvent == null &&
+                kin.lastLocomotionAnim != null && sinceArrival in 0f..ARRIVAL_BLEND_SEC -> {
+                val arrivalWeight = smoothStep((sinceArrival / ARRIVAL_BLEND_SEC).coerceIn(0f, 1f))
+                val fromLocomotionPose = computePose(kin.lastLocomotionAnim, kin.lastLocomotionEndSec * speed, mouthOpen)
+                lerpPose(fromLocomotionPose, targetPose, arrivalWeight)
+            }
+            kin.animBlend < 0.99f && kin.prevAnim != finalAnim -> {
+                val prevPose = computePose(kin.prevAnim, evalTime, mouthOpen)
+                val blendWeight = applyEasing(kin.animBlend, kin.activeEasing)
+                lerpPose(prevPose, targetPose, blendWeight)
+            }
+            else -> targetPose
         }
 
         return EvaluatedCharacter(
             profile = char,
-            worldX = wx,
-            worldY = wy,
-            worldZ = wz,
-            rotationY = rotY,
+            worldX = kin.worldX,
+            worldY = kin.worldY,
+            worldZ = kin.worldZ,
+            rotationY = kin.rotationY,
             animation = finalAnim,
-            expression = activeExpr,
+            expression = kin.activeExpr,
             pose = pose,
-            mouthOpen = mouthOpen
+            mouthOpen = mouthOpen,
+            horizontalSpeed = kin.horizontalSpeed,
+            velX = kin.velX,
+            velZ = kin.velZ,
+            stridePhase = kin.stridePhase,
+            isWalking = kin.isWalking,
+            isRunning = kin.isRunning
         )
+    }
+
+    /**
+     * Velocity-scaled walk cycle: arm/leg swing amplitude scales smoothly with horizontal speed.
+     */
+    fun computeWalkPose(stridePhase: Float, horizontalSpeed: Float): CharacterPose {
+        val speedNorm = if (horizontalSpeed > STOP_SPEED_EPSILON) {
+            (horizontalSpeed / WALK_SPEED_THRESHOLD).coerceIn(0.45f, 1.15f)
+        } else 0.85f
+        val stride = sin(stridePhase)
+        val armSwing = 38f * speedNorm
+        val legSwing = 42f * speedNorm
+        return CharacterPose(
+            torsoLean = 5.5f * speedNorm,
+            torsoTwist = stride * 6.5f * speedNorm,
+            bobY = abs(stride) * 0.068f * speedNorm,
+            leftArmPitch = stride * armSwing,
+            leftArmRoll = 7f,
+            rightArmPitch = -stride * armSwing,
+            rightArmRoll = -7f,
+            leftLegPitch = -stride * legSwing,
+            rightLegPitch = stride * legSwing
+        )
+    }
+
+    /**
+     * Velocity-scaled run cycle: faster arm/leg stride, ~13.5° forward torso lean (12–15°), and vertical bounce.
+     */
+    fun computeRunPose(stridePhase: Float, horizontalSpeed: Float): CharacterPose {
+        val speedBoost = if (horizontalSpeed > STOP_SPEED_EPSILON) {
+            (horizontalSpeed / 2.6f).coerceIn(0.88f, 1.25f)
+        } else 1.0f
+        val stride = sin(stridePhase)
+        val leanDeg = (12.5f + (speedBoost - 0.88f) * 6.5f).coerceIn(12f, 15f)
+        return CharacterPose(
+            headPitch = -leanDeg * 0.45f, // Keeps eyes looking ahead while torso leans forward
+            torsoLean = leanDeg,
+            torsoTwist = stride * 11f * speedBoost,
+            bobY = abs(stride) * 0.125f * speedBoost,
+            leftArmPitch = stride * 68f * speedBoost,
+            leftArmRoll = 12f,
+            rightArmPitch = -stride * 68f * speedBoost,
+            rightArmRoll = -12f,
+            leftLegPitch = -stride * 64f * speedBoost,
+            rightLegPitch = stride * 64f * speedBoost
+        )
+    }
+
+    private fun sqrtDist(distSq: Float): Float = kotlin.math.sqrt(distSq.coerceAtLeast(0f))
+
+    fun lerpAngleDeg(fromDeg: Float, toDeg: Float, t: Float): Float {
+        val diff = ((toDeg - fromDeg + 540f) % 360f) - 180f
+        return fromDeg + diff * t.coerceIn(0f, 1f)
     }
 
     private fun fallbackSubtitleSpeechEnvelope(project: StoryProject, charName: String, timeSec: Float): Float {

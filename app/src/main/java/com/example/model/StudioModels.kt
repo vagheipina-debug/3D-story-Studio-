@@ -499,10 +499,29 @@ enum class TrackType(val displayName: String) {
     CAMERA("Camera"),
     CHARACTER("Character"),
     DIALOGUE("Dialogue"),
+    VFX("VFX"),
     SFX("SFX"),
     MUSIC("Music"),
     SUBTITLE("Subtitle"),
     TRANSITION("Transition")
+}
+
+enum class VfxType(val displayName: String, val scriptAliases: List<String>) {
+    DUST("Dust Puffs", listOf("dust", "dust puff", "dust puffs", "dust_puffs", "smoke", "puff")),
+    SWEAT("Sweat Drops", listOf("sweat", "sweat drop", "sweat drops", "sweat_drop", "nervous")),
+    SPEED_LINES("Speed Lines", listOf("speed lines", "speed_lines", "speedlines", "dash", "motion lines", "anime lines")),
+    SPARKS("Sparks", listOf("sparks", "spark", "flash", "electric", "impact"));
+
+    companion object {
+        fun fromScriptName(raw: String): VfxType? {
+            val n = raw.trim().lowercase().replace("_", " ").replace("-", " ")
+            return entries.firstOrNull { vfx ->
+                vfx.displayName.lowercase() == n ||
+                    vfx.name.lowercase().replace("_", " ") == n ||
+                    vfx.scriptAliases.any { it.replace("_", " ") == n }
+            }
+        }
+    }
 }
 
 enum class TransitionType(val displayName: String) {
@@ -537,6 +556,8 @@ data class TimelineEvent(
     val cameraFov: Float? = null,
     val audioFileName: String? = null,
     val subtitleText: String? = null,
+    val vfxType: VfxType? = null,
+    val sfxPreset: String? = null,
     val transitionType: TransitionType? = null,
     val volume: Float = 1f,
     val sourceLine: Int = 0

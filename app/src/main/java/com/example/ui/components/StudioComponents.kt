@@ -58,6 +58,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -496,8 +500,37 @@ fun StudioViewport3D(
                 }
             }
 
+            // Dynamic Speed Lines Camera Overlay ([VFX: SPEED_LINES] or fast sprint)
+            if (frame != null && frame.speedLinesIntensity > 0.01f) {
+                val intensity = frame.speedLinesIntensity.coerceIn(0f, 1f)
+                val phase = frame.timeSec
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val maxRadius = hypot(cx, cy)
+                    val lineCount = 28
+                    for (i in 0 until lineCount) {
+                        val baseAngle = (i.toFloat() / lineCount) * (2f * PI.toFloat())
+                        val flicker = ((sin(phase * 19f + i * 2.3f) + 1f) * 0.5f)
+                        val innerFrac = 0.44f + flicker * 0.22f
+                        val startR = maxRadius * innerFrac
+                        val endR = maxRadius * 1.06f
+                        val dirX = cos(baseAngle)
+                        val dirY = sin(baseAngle)
+                        val alpha = (intensity * (0.28f + 0.52f * flicker)).coerceIn(0f, 0.85f)
+                        drawLine(
+                            color = Color.White.copy(alpha = alpha),
+                            start = Offset(cx + dirX * startR, cy + dirY * startR),
+                            end = Offset(cx + dirX * endR, cy + dirY * endR),
+                            strokeWidth = (1.8f + flicker * 2.6f)
+                        )
+                    }
+                }
+            }
+
             // Live Multi-Language Subtitle Overlay (Hindi / Gujarati / English)
-            if (subtitleStyle.visible && !frame?.activeSubtitle.isNullOrBlank()) {
+            val currentFrame = frame
+            if (subtitleStyle.visible && currentFrame != null && !currentFrame.activeSubtitle.isNullOrBlank()) {
                 val fontFam = when (subtitleStyle.font) {
                     SubtitleFontChoice.DEVANAGARI -> DevanagariFontFamily
                     SubtitleFontChoice.GUJARATI -> GujaratiFontFamily
@@ -509,11 +542,10 @@ fun StudioViewport3D(
                     SubtitleAlignment.CENTER -> TextAlign.Center
                     SubtitleAlignment.RIGHT -> TextAlign.End
                 }
-                val currentFrame = frame
-                val rawSub = currentFrame?.activeSubtitle.orEmpty()
+                val rawSub = currentFrame.activeSubtitle.orEmpty()
                 val baseTextColor = parseHexColor(subtitleStyle.textColorHex, Color.White)
-                val wStart = currentFrame?.activeWordStart ?: -1
-                val wEnd = currentFrame?.activeWordEnd ?: -1
+                val wStart = currentFrame.activeWordStart
+                val wEnd = currentFrame.activeWordEnd
                 val styledSubtitle = buildAnnotatedString {
                     append(rawSub)
                     if (wStart in rawSub.indices && wEnd in (wStart + 1)..rawSub.length) {

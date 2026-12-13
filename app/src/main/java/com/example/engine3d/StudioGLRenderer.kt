@@ -284,6 +284,11 @@ class StudioGLRenderer(
             )
         }
 
+        // 4b. Lightweight 3D VFX Particles (run foot dust puffs, sweat drops, sparks)
+        if (frame.vfxParticles.isNotEmpty()) {
+            drawVfxParticles(frame.vfxParticles)
+        }
+
         // 5. 2.5D Layered Cutout Foreground Parallax Frame
         if (is25D) {
             for (part in cachedForegroundParts) {
@@ -295,6 +300,20 @@ class StudioGLRenderer(
         if (frame.transitionFadeAlpha > 0.01f) {
             drawSkyGradient(Vec3(0f, 0f, 0f), Vec3(0f, 0f, 0f), frame.transitionFadeAlpha)
         }
+    }
+
+    private fun drawVfxParticles(particles: List<VfxParticle3D>) {
+        if (outlinePassActive) endOutlinePass()
+        // Disable depth writes while keeping depth test active so translucent dust puffs blend cleanly
+        GLES20.glDepthMask(false)
+        for (p in particles) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, p.x, p.y, p.z)
+            if (p.rotY != 0f) Matrix.rotateM(modelMatrix, 0, p.rotY, 0f, 1f, 0f)
+            Matrix.scaleM(modelMatrix, 0, p.scaleX, p.scaleY, p.scaleZ)
+            submitBoxDraw(modelMatrix, p.r, p.g, p.b, p.emissive, p.alpha.coerceIn(0f, 1f))
+        }
+        GLES20.glDepthMask(true)
     }
 
     private fun drawCharacterTurntable() {
