@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +30,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Splitscreen
@@ -35,12 +39,15 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -93,15 +101,18 @@ fun ScriptEditorScreen(
     modifier: Modifier = Modifier
 ) {
     val project = state.activeProject ?: return
+    val context = LocalContext.current
     var showSplitPreview by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(true) }
     var textFieldValue by remember(project.id, project.activeLanguageCode) {
         mutableStateOf(TextFieldValue(project.scriptText))
     }
 
-    // Keep synced when external language switch updates scriptText
-    if (textFieldValue.text != project.scriptText) {
-        textFieldValue = TextFieldValue(project.scriptText, selection = TextRange(project.scriptText.length))
+    // Keep synced when language switch, Auto-Direct, or Voice Script updates scriptText
+    LaunchedEffect(project.scriptText) {
+        if (textFieldValue.text != project.scriptText) {
+            textFieldValue = TextFieldValue(project.scriptText, selection = TextRange(project.scriptText.length))
+        }
     }
 
     val errorCount = state.diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
@@ -288,7 +299,7 @@ fun ScriptEditorScreen(
             )
         }
 
-        // Syntax-Highlighted Screenplay Editor with Line Numbers
+        // Syntax-Highlighted Screenplay Editor with 100+ Numbered Lines (Auto-Expanding Unlimited)
         Surface(
             modifier = Modifier
                 .weight(1f)
@@ -299,52 +310,126 @@ fun ScriptEditorScreen(
         ) {
             val scrollState = rememberScrollState()
             val lines = textFieldValue.text.lines()
+            val visibleLineCount = maxOf(100, lines.size)
             val errorLines = state.diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }.map { it.lineNumber }.toSet()
 
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(10.dp)
-            ) {
-                // Line number gutter
-                Column(
-                    modifier = Modifier.width(42.dp),
-                    horizontalAlignment = Alignment.End
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Editor Mini Header: Line Count + 1-Tap Paste & Clear
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(StudioPanelBg)
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    lines.indices.forEach { i ->
-                        val lineNo = i + 1
-                        Text(
-                            text = "$lineNo",
-                            style = TextStyle(
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 13.sp,
-                                lineHeight = 21.sp,
-                                color = if (lineNo in errorLines) StudioError else StudioTextMuted
-                            ),
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
+                    Text(
+                        text = "${lines.size} lines · 100+ capacity",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = StudioTextSecondary
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                if (!clipText.isNullOrBlank()) {
+                                    val clean = clipText.replace("\r\n", "\n")
+                                    textFieldValue = TextFieldValue(clean, TextRange(clean.length))
+                                    viewModel.updateScriptText(clean)
+                                    viewModel.showToast("Pasted ${clean.lines().size} script lines")
+                                } else {
+                                    viewModel.showToast("Clipboard is empty")
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp).testTag("script_paste_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = "Paste script",
+                                tint = StudioAccentPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Paste", color = StudioAccentPrimary, style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(
+                            onClick = {
+                                textFieldValue = TextFieldValue("")
+                                viewModel.updateScriptText("")
+                                viewModel.showToast("Cleared script editor")
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp).testTag("script_clear_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteSweep,
+                                contentDescription = "Clear script",
+                                tint = StudioTextSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Clear", color = StudioTextSecondary, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
+                HorizontalDivider(color = StudioBorder)
 
-                BasicTextField(
-                    value = textFieldValue,
-                    onValueChange = { next ->
-                        textFieldValue = next
-                        viewModel.updateScriptText(next.text)
-                    },
-                    textStyle = TextStyle(
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 13.sp,
-                        lineHeight = 21.sp,
-                        color = StudioTextPrimary
-                    ),
-                    cursorBrush = SolidColor(StudioAccentPrimary),
-                    visualTransformation = ScriptSyntaxTransformation,
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("script_code_editor")
-                )
+                        .fillMaxWidth()
+                        .verticalScroll(scrollState)
+                        .padding(10.dp)
+                ) {
+                    // Line number gutter (always shows at least 100 numbered lines, expands automatically)
+                    Column(
+                        modifier = Modifier.width(44.dp),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        for (i in 0 until visibleLineCount) {
+                            val lineNo = i + 1
+                            Text(
+                                text = "$lineNo",
+                                style = TextStyle(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 13.sp,
+                                    lineHeight = 21.sp,
+                                    color = when {
+                                        lineNo in errorLines -> StudioError
+                                        lineNo <= lines.size -> StudioTextSecondary
+                                        else -> StudioTextMuted.copy(alpha = 0.45f)
+                                    }
+                                ),
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                        }
+                    }
+
+                    BasicTextField(
+                        value = textFieldValue,
+                        onValueChange = { next ->
+                            textFieldValue = next
+                            viewModel.updateScriptText(next.text)
+                        },
+                        minLines = visibleLineCount,
+                        textStyle = TextStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 21.sp,
+                            color = StudioTextPrimary
+                        ),
+                        cursorBrush = SolidColor(StudioAccentPrimary),
+                        visualTransformation = ScriptSyntaxTransformation,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("script_code_editor")
+                    )
+                }
             }
         }
 
