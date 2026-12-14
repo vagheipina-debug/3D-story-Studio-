@@ -3,7 +3,9 @@ package com.example.audio
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaCodec
@@ -13,13 +15,16 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
 import com.example.model.CharacterPresetType
+import com.example.model.CharacterProfile
 import com.example.model.CharacterVoiceProfile
 import com.example.model.LipSyncSettings
 import com.example.model.StoryProject
@@ -31,6 +36,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -47,6 +53,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -313,18 +320,42 @@ class AudioStudioEngine(private val context: Context) {
             return asset.wordTimings.firstOrNull { localMs in it.startMs..it.endMs }
                 ?: asset.wordTimings.lastOrNull { it.startMs <= localMs }
         }
+
+        fun isDemoPlaceholderAsset(asset: AudioAsset): Boolean {
+            return !asset.isTtsGenerated &&
+                asset.category == AudioCategory.VOICE &&
+                asset.displayName.contains("(Demo Cue)", ignoreCase = true)
+        }
     }
+
+    private data class CachedPcmEntry(
+        val lastModified: Long,
+        val lengthBytes: Long,
+        val audio: DecodedPcmAudio
+    )
 
     private val audioDir: File by lazy {
         File(context.filesDir, "audio_assets").apply { mkdirs() }
     }
 
-    private val pcmCache = ConcurrentHashMap<String, DecodedPcmAudio>()
+    private val audioManager: AudioManager? by lazy {
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
+    private val pcmCache = ConcurrentHashMap<String, CachedPcmEntry>()
+    private val trackLock = Any()
+    private val playbackGeneration = AtomicLong(0L)
 
     @Volatile
     private var activeTrack: AudioTrack? = null
+    @Volatile
+    private var currentPlaybackSpeed: Float = 1.0f
+    @Volatile
+    private var masterMuted: Boolean = false
     private var playbackJob: Job? = null
+    private var liveTtsJob: Job? = null
     private var recordingJob: Job? = null
+    private var activeFocusRequest: AudioFocusRequest? = null
 
     @Volatile
     private var isRecordingFlag = false
@@ -337,6 +368,87 @@ class AudioStudioEngine(private val context: Context) {
     private val utteranceStartNano = ConcurrentHashMap<String, Long>()
 
     fun getAudioDirectory(): File = audioDir
+
+    private fun getOrDecodePcm(file: File): DecodedPcmAudio {
+        if (!file.exists() || file.length() <= 0L) {
+            return DecodedPcmAudio(MIX_SAMPLE_RATE, ShortArray(0))
+        }
+        val key = file.absolutePath
+        val mod = file.lastModified()
+        val len = file.length()
+        pcmCache[key]?.let { cached ->
+            if (cached.lastModified == mod && cached.lengthBytes == len && cached.audio.samples.isNotEmpty()) {
+                return cached.audio
+            }
+        }
+        val decoded = decodeFileToPcm(file)
+        if (decoded.samples.isNotEmpty()) {
+            pcmCache[key] = CachedPcmEntry(mod, len, decoded)
+        }
+        return decoded
+    }
+
+    fun setMasterMuted(muted: Boolean) {
+        masterMuted = muted
+        synchronized(trackLock) {
+            runCatching { activeTrack?.setVolume(if (muted) 0f else 1f) }
+        }
+        if (muted) {
+            stopLiveTts()
+        }
+    }
+
+    fun isMasterMuted(): Boolean = masterMuted
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 2.0f)
+        currentPlaybackSpeed = clamped
+        synchronized(trackLock) {
+            activeTrack?.let { applyTrackSpeedSafely(it, clamped) }
+        }
+    }
+
+    private fun applyTrackSpeedSafely(track: AudioTrack, speed: Float) {
+        runCatching {
+            val params = track.playbackParams
+            params.speed = speed.coerceIn(0.25f, 2.0f)
+            track.playbackParams = params
+        }
+    }
+
+    private fun requestMediaAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(false)
+                    .build()
+                activeFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        }
+    }
+
+    private fun abandonMediaAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activeFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                activeFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
+    }
 
     /**
      * Generates clean deterministic placeholder WAV audio cues for the sample project so the user
@@ -493,7 +605,7 @@ class AudioStudioEngine(private val context: Context) {
             rawDecoded
         }
 
-        pcmCache[file.absolutePath] = decoded
+        pcmCache[file.absolutePath] = CachedPcmEntry(file.lastModified(), file.length(), decoded)
         val exactMs = decoded.durationMs.coerceAtLeast(150L)
         val peaks = computeWaveformPeaks(decoded.samples, 64)
         val envelope = computeAmplitudeEnvelopeStatic(decoded.samples, decoded.sampleRate, ENVELOPE_FPS)
@@ -575,19 +687,28 @@ class AudioStudioEngine(private val context: Context) {
                 if (utteranceId != null) pendingUtterances.remove(utteranceId)?.complete(false)
             }
         })
+        runCatching {
+            created.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        }
         ttsEngine = created
         return created
     }
 
     /**
-     * Lists installed offline voices on the device (excludes voices requiring network connection).
+     * Lists installed voices on the device (preferring offline voices, falling back to all installed voices).
      */
     suspend fun listOfflineTtsVoices(): List<OfflineTtsVoiceInfo> = ttsMutex.withLock {
         val tts = ensureTtsReady() ?: return@withLock defaultFallbackLocales()
         val rawVoices = runCatching { tts.voices }.getOrNull().orEmpty()
-        val offline = rawVoices
-            .filter { !it.isNetworkConnectionRequired && it.locale != null }
+        val allLocaleVoices = rawVoices
+            .filter { it.locale != null }
             .sortedWith(compareBy<android.speech.tts.Voice> { it.locale.language }.thenBy { it.name })
+        val offline = allLocaleVoices.filter { !it.isNetworkConnectionRequired }.ifEmpty { allLocaleVoices }
 
         if (offline.isEmpty()) {
             return@withLock defaultFallbackLocales()
@@ -662,18 +783,23 @@ class AudioStudioEngine(private val context: Context) {
                     ?: error("Built-in Android Text-to-Speech engine is unavailable on this device. Install an offline TTS voice in Android Settings or upload an MP3/WAV file.")
 
                 val targetLocale = Locale.forLanguageTag(processed.resolvedLanguageTag)
-                val allOfflineVoices = runCatching {
-                    tts.voices?.filter { !it.isNetworkConnectionRequired && it.locale != null }.orEmpty()
+                val allDeviceVoices = runCatching {
+                    tts.voices?.filter { it.locale != null }.orEmpty()
                 }.getOrDefault(emptyList())
+                val allOfflineVoices = allDeviceVoices.filter { !it.isNetworkConnectionRequired }
 
                 val resolvedVoiceTag: String
                 if (processed.isHindi) {
                     // STRICT NATIVE HINDI RULE: Only allow hi-IN voices; NEVER fall back to en-IN or en-US.
-                    val nativeHindiVoices = allOfflineVoices.filter { v ->
+                    // Prefer installed offline hi-IN voices first, then any installed hi-IN neural voice on device.
+                    val offlineHindiVoices = allOfflineVoices.filter { v ->
+                        v.locale.language.equals("hi", ignoreCase = true)
+                    }
+                    val allHindiVoices = allDeviceVoices.filter { v ->
                         v.locale.language.equals("hi", ignoreCase = true)
                     }
                     val chosenHindiVoice = selectNativeHindiVoice(
-                        hindiVoices = nativeHindiVoices,
+                        hindiVoices = offlineHindiVoices.ifEmpty { allHindiVoices },
                         preferredVoiceName = voiceProfile.ttsVoiceName,
                         gender = effectiveGender
                     )
@@ -684,8 +810,8 @@ class AudioStudioEngine(private val context: Context) {
                         val langRes = tts.setLanguage(targetLocale)
                         if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
                             error(
-                                "Native Hindi (hi-IN) offline TTS voice data is not installed on this device. " +
-                                    "Please install Hindi (India) voice data in Android Settings → Text-to-Speech, or upload a Hindi MP3/WAV recording."
+                                "Native Hindi (hi-IN) TTS voice data is not installed on this device. " +
+                                    "Install Hindi (India) in Android Settings → Text-to-Speech, or upload a Hindi MP3/WAV recording."
                             )
                         }
                         resolvedVoiceTag = HindiTextProcessor.neuralHindiVoiceLabel(effectiveGender)
@@ -695,9 +821,12 @@ class AudioStudioEngine(private val context: Context) {
                     tts.setPitch(HindiTextProcessor.safeHindiPitch(voiceProfile.ttsPitch))
                     tts.setSpeechRate(HindiTextProcessor.safeHindiSpeechRate(voiceProfile.ttsSpeechRate))
                 } else {
+                    val voicePool = allOfflineVoices.ifEmpty { allDeviceVoices }
                     val chosenVoice = if (!voiceProfile.ttsVoiceName.isNullOrBlank()) {
-                        allOfflineVoices.firstOrNull { it.name == voiceProfile.ttsVoiceName }
-                    } else null
+                        voicePool.firstOrNull { it.name == voiceProfile.ttsVoiceName }
+                    } else {
+                        voicePool.firstOrNull { it.locale.language.equals(targetLocale.language, ignoreCase = true) }
+                    }
 
                     if (chosenVoice != null) {
                         tts.voice = chosenVoice
@@ -705,7 +834,10 @@ class AudioStudioEngine(private val context: Context) {
                     } else {
                         val langRes = tts.setLanguage(targetLocale)
                         if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            tts.setLanguage(Locale.US)
+                            val usRes = tts.setLanguage(Locale.US)
+                            if (usRes == TextToSpeech.LANG_MISSING_DATA || usRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                tts.setLanguage(Locale.getDefault())
+                            }
                         }
                         resolvedVoiceTag = processed.resolvedLanguageTag
                     }
@@ -721,6 +853,8 @@ class AudioStudioEngine(private val context: Context) {
                 val fileName = preferredFileName?.takeIf { it.isNotBlank() }
                     ?: "${safeChar}_tts_${System.currentTimeMillis() % 100000L}.wav"
                 val outFile = File(audioDir, fileName)
+                pcmCache.remove(outFile.absolutePath)
+
                 val utteranceId = "tts_${UUID.randomUUID()}"
                 val doneDeferred = CompletableDeferred<Boolean>()
                 val rangeList = CopyOnWriteArrayList<CapturedWordBoundary>()
@@ -731,8 +865,33 @@ class AudioStudioEngine(private val context: Context) {
                 val params = Bundle().apply {
                     putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
                 }
-                val queueStatus = tts.synthesizeToFile(processed.spokenText, params, outFile, utteranceId)
+
+                // On Android 11+ (API 30+), ParcelFileDescriptor is significantly more reliable across SELinux sandboxes
+                var queueStatus = TextToSpeech.ERROR
+                var openedPfd: ParcelFileDescriptor? = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    openedPfd = runCatching {
+                        ParcelFileDescriptor.open(
+                            outFile,
+                            ParcelFileDescriptor.MODE_CREATE or
+                                ParcelFileDescriptor.MODE_READ_WRITE or
+                                ParcelFileDescriptor.MODE_TRUNCATE
+                        )
+                    }.getOrNull()
+                    if (openedPfd != null) {
+                        queueStatus = runCatching {
+                            tts.synthesizeToFile(processed.spokenText, params, openedPfd, utteranceId)
+                        }.getOrDefault(TextToSpeech.ERROR)
+                    }
+                }
                 if (queueStatus != TextToSpeech.SUCCESS) {
+                    runCatching { openedPfd?.close() }
+                    openedPfd = null
+                    queueStatus = tts.synthesizeToFile(processed.spokenText, params, outFile, utteranceId)
+                }
+
+                if (queueStatus != TextToSpeech.SUCCESS) {
+                    runCatching { openedPfd?.close() }
                     pendingUtterances.remove(utteranceId)
                     utteranceWordRanges.remove(utteranceId)
                     utteranceStartNano.remove(utteranceId)
@@ -740,13 +899,22 @@ class AudioStudioEngine(private val context: Context) {
                 }
 
                 val finished = withTimeoutOrNull(20_000L) { doneDeferred.await() }
+                runCatching { openedPfd?.close() }
                 pendingUtterances.remove(utteranceId)
                 val capturedRanges = utteranceWordRanges.remove(utteranceId)?.toList().orEmpty()
                 utteranceStartNano.remove(utteranceId)
 
+                // Give the TTS binder service up to 250ms to flush the WAV file descriptor to disk
+                if (finished == true && (!outFile.exists() || outFile.length() <= 44L)) {
+                    repeat(10) {
+                        delay(25L)
+                        if (outFile.exists() && outFile.length() > 44L) return@repeat
+                    }
+                }
+
                 if (finished != true || !outFile.exists() || outFile.length() <= 44L) {
                     runCatching { if (outFile.exists()) outFile.delete() }
-                    error("Offline TTS synthesis failed or produced empty audio. Ensure the offline voice pack is installed on your device.")
+                    error("Offline TTS synthesis failed or produced empty audio. Ensure the voice pack is installed on your device.")
                 }
 
                 val snippet = processed.displaySubtitleText.take(28).let {
@@ -766,6 +934,100 @@ class AudioStudioEngine(private val context: Context) {
                 )
             }
         }
+    }
+
+    /**
+     * Speaks an unvoiced script dialogue line live through Android's built-in TTS engine during
+     * timeline playback so pasted/compiled scripts produce real spoken voices immediately even
+     * before running "Voice Script" to bake WAV files.
+     */
+    fun speakLiveDialogue(
+        scope: CoroutineScope,
+        dialogueText: String,
+        character: CharacterProfile?,
+        activeProjectLangCode: String?,
+        playbackSpeed: Float = 1.0f
+    ) {
+        if (masterMuted || dialogueText.isBlank()) return
+        liveTtsJob?.cancel()
+        liveTtsJob = scope.launch(Dispatchers.IO) {
+            val voiceProfile = character?.voiceProfile ?: CharacterVoiceProfile()
+            val processed = HindiTextProcessor.preprocessForTts(
+                rawText = dialogueText,
+                voiceLanguageTag = voiceProfile.ttsLanguageTag,
+                activeProjectLangCode = activeProjectLangCode
+            )
+            if (processed.spokenText.isEmpty()) return@launch
+            val effectiveGender = HindiTextProcessor.resolveEffectiveGender(
+                explicitGender = voiceProfile.voiceGender,
+                presetType = character?.presetType
+            )
+
+            ttsMutex.withLock {
+                val tts = ensureTtsReady() ?: return@withLock
+                val targetLocale = Locale.forLanguageTag(processed.resolvedLanguageTag)
+                val allDeviceVoices = runCatching {
+                    tts.voices?.filter { it.locale != null }.orEmpty()
+                }.getOrDefault(emptyList())
+                val offlineVoices = allDeviceVoices.filter { !it.isNetworkConnectionRequired }
+
+                if (processed.isHindi) {
+                    val offlineHindi = offlineVoices.filter { it.locale.language.equals("hi", ignoreCase = true) }
+                    val allHindi = allDeviceVoices.filter { it.locale.language.equals("hi", ignoreCase = true) }
+                    val chosen = selectNativeHindiVoice(
+                        hindiVoices = offlineHindi.ifEmpty { allHindi },
+                        preferredVoiceName = voiceProfile.ttsVoiceName,
+                        gender = effectiveGender
+                    )
+                    if (chosen != null) {
+                        tts.voice = chosen
+                    } else {
+                        val res = tts.setLanguage(targetLocale)
+                        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            return@withLock
+                        }
+                    }
+                    tts.setPitch(HindiTextProcessor.safeHindiPitch(voiceProfile.ttsPitch))
+                    val rate = (HindiTextProcessor.safeHindiSpeechRate(voiceProfile.ttsSpeechRate) * playbackSpeed)
+                        .coerceIn(0.65f, 1.85f)
+                    tts.setSpeechRate(rate)
+                } else {
+                    val pool = offlineVoices.ifEmpty { allDeviceVoices }
+                    val chosen = voiceProfile.ttsVoiceName?.takeIf { it.isNotBlank() }?.let { vn ->
+                        pool.firstOrNull { it.name == vn }
+                    } ?: pool.firstOrNull { it.locale.language.equals(targetLocale.language, ignoreCase = true) }
+                    if (chosen != null) {
+                        tts.voice = chosen
+                    } else {
+                        val res = tts.setLanguage(targetLocale)
+                        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            val usRes = tts.setLanguage(Locale.US)
+                            if (usRes == TextToSpeech.LANG_MISSING_DATA || usRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                tts.setLanguage(Locale.getDefault())
+                            }
+                        }
+                    }
+                    tts.setPitch(voiceProfile.ttsPitch.coerceIn(0.65f, 1.55f))
+                    tts.setSpeechRate((voiceProfile.ttsSpeechRate * playbackSpeed).coerceIn(0.55f, 2.0f))
+                }
+
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, if (masterMuted) 0f else 1.0f)
+                }
+                val uid = "live_${System.nanoTime()}"
+                runCatching {
+                    tts.speak(processed.spokenText, TextToSpeech.QUEUE_FLUSH, params, uid)
+                }.onFailure { e ->
+                    Log.w("AudioStudioEngine", "Live TTS speak failed: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun stopLiveTts() {
+        liveTtsJob?.cancel()
+        liveTtsJob = null
+        runCatching { ttsEngine?.stop() }
     }
 
     private fun selectNativeHindiVoice(
@@ -812,18 +1074,38 @@ class AudioStudioEngine(private val context: Context) {
             ev.trackType == TrackType.DIALOGUE &&
                 currentTimeSec >= ev.startTimeSec &&
                 currentTimeSec <= ev.endTimeSec
-        } ?: return 0f
-
-        if (!activeDialogue.characterName.equals(characterName, ignoreCase = true)) {
-            return 0f
+        }
+        if (activeDialogue != null) {
+            if (!activeDialogue.characterName.equals(characterName, ignoreCase = true)) {
+                return 0f
+            }
+            val asset = project.audioAssets.firstOrNull {
+                it.fileName.equals(activeDialogue.audioFileName, ignoreCase = true)
+            }
+            if (asset != null && asset.amplitudeEnvelope.isNotEmpty()) {
+                val localTime = (currentTimeSec - activeDialogue.startTimeSec) * asset.playbackSpeed + asset.trimStartSec
+                return evaluateMouthOpenForAsset(asset, localTime, settings)
+            }
         }
 
-        val asset = project.audioAssets.firstOrNull {
-            it.fileName.equals(activeDialogue.audioFileName, ignoreCase = true)
+        // Unvoiced live-TTS fallback: if a speaker has an active SUBTITLE without a baked WAV yet,
+        // animate ONLY that active speaker's mouth with a realistic syllabic cadence.
+        val activeSubtitle = project.timelineEvents.lastOrNull { ev ->
+            ev.trackType == TrackType.SUBTITLE &&
+                !ev.subtitleText.isNullOrBlank() &&
+                currentTimeSec >= ev.startTimeSec &&
+                currentTimeSec <= ev.endTimeSec
         } ?: return 0f
 
-        val localTime = (currentTimeSec - activeDialogue.startTimeSec) * asset.playbackSpeed + asset.trimStartSec
-        return evaluateMouthOpenForAsset(asset, localTime, settings)
+        if (!activeSubtitle.characterName.equals(characterName, ignoreCase = true)) {
+            return 0f
+        }
+        val localT = (currentTimeSec - activeSubtitle.startTimeSec).coerceAtLeast(0f)
+        val remT = (activeSubtitle.endTimeSec - currentTimeSec).coerceAtLeast(0f)
+        if (remT < 0.05f) return 0f
+        val syll = (0.5 + 0.5 * sin(2.0 * PI * 4.3 * localT)).toFloat()
+        val mod = (0.65 + 0.35 * cos(2.0 * PI * 1.9 * localT)).toFloat()
+        return (syll * syll * mod * 0.72f * settings.sensitivity).coerceIn(0f, 1f)
     }
 
     fun getActiveWordTiming(
@@ -843,18 +1125,40 @@ class AudioStudioEngine(private val context: Context) {
     }
 
     /**
-     * Mixes the complete timeline (or a slice starting at [startTimeSec]) into a single mono 16-bit PCM buffer.
-     * Used both for synchronized preview playback and for AAC muxing during MP4 video export.
+     * Mixes a time slice [startTimeSec, endTimeSec) into a mono 16-bit PCM buffer.
+     * Used both by the low-latency real-time streaming playback loop and by offline MP4 AAC export.
      */
     suspend fun mixTimelineToPcm(
         project: StoryProject,
         startTimeSec: Float = 0f,
         endTimeSec: Float = project.totalDurationSec,
         includeMusic: Boolean = true,
-        musicVolumeMultiplier: Float = 1f
+        musicVolumeMultiplier: Float = 1f,
+        skipDemoVoicePlaceholders: Boolean = false
     ): ShortArray = withContext(Dispatchers.IO) {
-        val duration = (endTimeSec - startTimeSec).coerceAtLeast(0.2f)
-        val totalFrames = (duration * MIX_SAMPLE_RATE).toInt()
+        val precomputedFootsteps = ProceduralSfxEngine.extractFootstepEvents(project, startTimeSec, endTimeSec)
+        mixTimelineSliceSync(
+            project = project,
+            startTimeSec = startTimeSec,
+            endTimeSec = endTimeSec,
+            includeMusic = includeMusic,
+            musicVolumeMultiplier = musicVolumeMultiplier,
+            skipDemoVoicePlaceholders = skipDemoVoicePlaceholders,
+            precomputedFootsteps = precomputedFootsteps
+        )
+    }
+
+    private fun mixTimelineSliceSync(
+        project: StoryProject,
+        startTimeSec: Float,
+        endTimeSec: Float,
+        includeMusic: Boolean = true,
+        musicVolumeMultiplier: Float = 1f,
+        skipDemoVoicePlaceholders: Boolean = false,
+        precomputedFootsteps: List<FootstepTrigger>? = null
+    ): ShortArray {
+        val duration = (endTimeSec - startTimeSec).coerceAtLeast(0.02f)
+        val totalFrames = (duration * MIX_SAMPLE_RATE).toInt().coerceAtLeast(1)
         val mixFloat = FloatArray(totalFrames)
 
         val anySolo = project.audioAssets.any { it.solo }
@@ -871,12 +1175,13 @@ class AudioStudioEngine(private val context: Context) {
                 it.fileName.equals(ev.audioFileName, ignoreCase = true)
             } ?: continue
             if (asset.muted || (anySolo && !asset.solo)) continue
+            if (skipDemoVoicePlaceholders && ev.trackType == TrackType.DIALOGUE && isDemoPlaceholderAsset(asset)) {
+                continue
+            }
             val file = File(asset.localFilePath)
             if (!file.exists()) continue
 
-            val pcm = pcmCache[file.absolutePath] ?: decodeFileToPcm(file).also {
-                pcmCache[file.absolutePath] = it
-            }
+            val pcm = getOrDecodePcm(file)
             if (pcm.samples.isEmpty()) continue
             if (ev.trackType == TrackType.SFX) {
                 handledUploadedSfxIds.add(ev.id)
@@ -921,18 +1226,30 @@ class AudioStudioEngine(private val context: Context) {
 
         // Mix automatic velocity-synced footsteps & procedural [SFX: ...] cues cleanly underneath dialogue
         if (!anySolo) {
-            ProceduralSfxEngine.mixProceduralSfxAndFootsteps(
-                project = project,
-                mixFloat = mixFloat,
-                sampleRate = MIX_SAMPLE_RATE,
-                startTimeSec = startTimeSec,
-                endTimeSec = endTimeSec,
-                handledUploadedSfxEventIds = handledUploadedSfxIds
-            )
+            if (precomputedFootsteps != null) {
+                mixProceduralSliceWithFootsteps(
+                    project = project,
+                    mixFloat = mixFloat,
+                    sampleRate = MIX_SAMPLE_RATE,
+                    startTimeSec = startTimeSec,
+                    endTimeSec = endTimeSec,
+                    footsteps = precomputedFootsteps,
+                    handledUploadedSfxEventIds = handledUploadedSfxIds
+                )
+            } else {
+                ProceduralSfxEngine.mixProceduralSfxAndFootsteps(
+                    project = project,
+                    mixFloat = mixFloat,
+                    sampleRate = MIX_SAMPLE_RATE,
+                    startTimeSec = startTimeSec,
+                    endTimeSec = endTimeSec,
+                    handledUploadedSfxEventIds = handledUploadedSfxIds
+                )
+            }
         }
 
         // Soft limiter to prevent digital clipping
-        ShortArray(totalFrames) { i ->
+        return ShortArray(totalFrames) { i ->
             val v = mixFloat[i]
             val limited = when {
                 v > 0.92f -> 0.92f + (v - 0.92f) * 0.15f
@@ -943,57 +1260,238 @@ class AudioStudioEngine(private val context: Context) {
         }
     }
 
+    private fun mixProceduralSliceWithFootsteps(
+        project: StoryProject,
+        mixFloat: FloatArray,
+        sampleRate: Int,
+        startTimeSec: Float,
+        endTimeSec: Float,
+        footsteps: List<FootstepTrigger>,
+        handledUploadedSfxEventIds: Set<String>
+    ) {
+        val dialogueWindows = project.timelineEvents
+            .filter { it.trackType == TrackType.DIALOGUE || it.trackType == TrackType.SUBTITLE }
+            .map { it.startTimeSec to it.endTimeSec }
+
+        fun duckFactor(t: Float, isFootstep: Boolean): Float {
+            val underDialogue = dialogueWindows.any { (s, e) -> t in s..e }
+            return when {
+                !underDialogue -> 1.0f
+                isFootstep -> 0.42f
+                else -> 0.56f
+            }
+        }
+
+        fun stamp(samples: FloatArray, triggerTimeSec: Float, gain: Float, isFootstep: Boolean) {
+            if (samples.isEmpty() || gain <= 0.001f) return
+            val clipEnd = triggerTimeSec + samples.size.toFloat() / sampleRate
+            if (clipEnd <= startTimeSec || triggerTimeSec >= endTimeSec) return
+            val overlapStart = maxOf(startTimeSec, triggerTimeSec)
+            val overlapEnd = minOf(endTimeSec, clipEnd)
+            val dstStart = ((overlapStart - startTimeSec) * sampleRate).toInt().coerceIn(0, mixFloat.size)
+            val dstEnd = ((overlapEnd - startTimeSec) * sampleRate).toInt().coerceIn(dstStart, mixFloat.size)
+            for (dst in dstStart until dstEnd) {
+                val timelineT = startTimeSec + dst.toFloat() / sampleRate
+                val srcIdx = ((timelineT - triggerTimeSec) * sampleRate).toInt()
+                if (srcIdx in samples.indices) {
+                    mixFloat[dst] += samples[srcIdx] * gain * duckFactor(timelineT, isFootstep)
+                }
+            }
+        }
+
+        for (step in footsteps) {
+            if (step.timeSec + 0.12f < startTimeSec) continue
+            if (step.timeSec > endTimeSec) break
+            val preset = if (step.isRunning) ProceduralSfxPreset.FOOTSTEP_RUN else ProceduralSfxPreset.FOOTSTEP_WALK
+            stamp(ProceduralSfxEngine.synthesizePreset(preset, sampleRate), step.timeSec, step.volume, isFootstep = true)
+        }
+
+        val sfxEvents = project.timelineEvents.filter {
+            it.trackType == TrackType.SFX && it.id !in handledUploadedSfxEventIds
+        }
+        for (ev in sfxEvents) {
+            val preset = ProceduralSfxEngine.resolvePreset(ev.sfxPreset ?: ev.audioFileName ?: ev.label) ?: continue
+            val buf = ProceduralSfxEngine.synthesizePreset(preset, sampleRate)
+            val gain = (ev.volume * preset.defaultVolume).coerceIn(0.1f, 1.0f)
+            stamp(buf, ev.startTimeSec, gain, isFootstep = false)
+        }
+    }
+
+    /**
+     * Real-time low-latency chunked AudioTrack streamer:
+     * - Streams 100ms chunks (~17 KB each) so playback starts in <15ms with zero OOM on 1000-line scripts
+     * - Honors playbackSpeed (0.25x..2.0x) and master mute dynamically
+     * - Requests Android AudioFocus and cleans up AudioTrack safely on a single owning thread
+     */
     fun startTimelineAudioPlayback(
         scope: CoroutineScope,
         project: StoryProject,
-        startTimeSec: Float
+        startTimeSec: Float,
+        playbackSpeed: Float = 1.0f,
+        skipDemoVoicePlaceholders: Boolean = false
     ) {
         stopPlayback()
+        currentPlaybackSpeed = playbackSpeed.coerceIn(0.25f, 2.0f)
+        val gen = playbackGeneration.incrementAndGet()
+
         playbackJob = scope.launch(Dispatchers.IO) {
-            val mixed = mixTimelineToPcm(project, startTimeSec = startTimeSec, endTimeSec = project.totalDurationSec)
-            playPcmBuffer(mixed)
+            val endSec = project.totalDurationSec.coerceAtLeast(startTimeSec + 0.2f)
+            val minBuf = AudioTrack.getMinBufferSize(
+                MIX_SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(4096)
+
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(MIX_SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes((minBuf * 3).coerceAtLeast(16384))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrElse { e ->
+                Log.e("AudioStudioEngine", "Failed to create AudioTrack: ${e.message}")
+                return@launch
+            }
+
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                runCatching { track.release() }
+                return@launch
+            }
+
+            requestMediaAudioFocus()
+            synchronized(trackLock) {
+                if (playbackGeneration.get() != gen) {
+                    runCatching { track.release() }
+                    abandonMediaAudioFocus()
+                    return@launch
+                }
+                activeTrack = track
+                runCatching { track.setVolume(if (masterMuted) 0f else 1f) }
+                applyTrackSpeedSafely(track, currentPlaybackSpeed)
+            }
+
+            try {
+                // Pre-extract footsteps in 2-second rolling windows to keep startup near-instant
+                val chunkSec = 0.10f
+                val footstepWindowSec = 2.5f
+                var footstepWindowEnd = startTimeSec
+                var cachedFootsteps: List<FootstepTrigger> = emptyList()
+
+                track.play()
+                var cursor = startTimeSec
+                while (isActive && playbackGeneration.get() == gen && cursor < endSec) {
+                    val nextCursor = minOf(endSec, cursor + chunkSec)
+                    if (cursor >= footstepWindowEnd || cachedFootsteps.isEmpty()) {
+                        val winEnd = minOf(endSec, cursor + footstepWindowSec)
+                        cachedFootsteps = ProceduralSfxEngine.extractFootstepEvents(project, cursor, winEnd)
+                        footstepWindowEnd = winEnd
+                    }
+
+                    val chunk = mixTimelineSliceSync(
+                        project = project,
+                        startTimeSec = cursor,
+                        endTimeSec = nextCursor,
+                        includeMusic = true,
+                        musicVolumeMultiplier = 1f,
+                        skipDemoVoicePlaceholders = skipDemoVoicePlaceholders,
+                        precomputedFootsteps = cachedFootsteps
+                    )
+
+                    var off = 0
+                    while (off < chunk.size && isActive && playbackGeneration.get() == gen) {
+                        val written = track.write(chunk, off, chunk.size - off, AudioTrack.WRITE_BLOCKING)
+                        if (written <= 0) break
+                        off += written
+                    }
+                    cursor = nextCursor
+                }
+
+                // Drain hardware audio buffer cleanly before releasing if playback finished naturally
+                if (isActive && playbackGeneration.get() == gen) {
+                    val tailSilence = ShortArray(MIX_SAMPLE_RATE / 10)
+                    runCatching { track.write(tailSilence, 0, tailSilence.size) }
+                    delay(120L)
+                }
+            } catch (e: Exception) {
+                Log.w("AudioStudioEngine", "Streaming playback interrupted: ${e.message}")
+            } finally {
+                synchronized(trackLock) {
+                    if (activeTrack === track) {
+                        activeTrack = null
+                    }
+                }
+                runCatching {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                        track.flush()
+                        track.stop()
+                    }
+                }
+                runCatching { track.release() }
+                if (playbackGeneration.get() == gen) {
+                    abandonMediaAudioFocus()
+                }
+            }
         }
     }
 
     fun previewAudioAsset(scope: CoroutineScope, asset: AudioAsset) {
         stopPlayback()
+        val gen = playbackGeneration.incrementAndGet()
         playbackJob = scope.launch(Dispatchers.IO) {
             val file = File(asset.localFilePath)
             if (!file.exists()) return@launch
-            val pcm = pcmCache[file.absolutePath] ?: decodeFileToPcm(file).also {
-                pcmCache[file.absolutePath] = it
-            }
+            val pcm = getOrDecodePcm(file)
+            if (pcm.samples.isEmpty()) return@launch
             val startIdx = (asset.trimStartSec * pcm.sampleRate).toInt().coerceIn(0, pcm.samples.size)
             val endIdx = if (asset.trimEndSec > asset.trimStartSec && asset.trimEndSec <= pcm.durationSec) {
                 (asset.trimEndSec * pcm.sampleRate).toInt().coerceIn(startIdx, pcm.samples.size)
             } else {
                 pcm.samples.size
             }
-            val slice = ShortArray((endIdx - startIdx).coerceAtLeast(0)) { i ->
-                (pcm.samples[startIdx + i] * asset.volume).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            val sliceLen = (endIdx - startIdx).coerceAtLeast(0)
+            if (sliceLen == 0) return@launch
+            val slice = ShortArray(sliceLen) { i ->
+                (pcm.samples[startIdx + i] * asset.volume).toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
             }
-            playPcmBuffer(slice)
+            playPcmBuffer(slice, gen)
         }
     }
 
     fun stopPlayback() {
+        playbackGeneration.incrementAndGet()
+        stopLiveTts()
         playbackJob?.cancel()
         playbackJob = null
-        try {
+        // Pause & flush under lock; the owning playback coroutine releases AudioTrack safely in finally{}
+        synchronized(trackLock) {
             activeTrack?.let { track ->
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                    track.pause()
-                    track.flush()
-                    track.stop()
+                runCatching {
+                    if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                        track.pause()
+                        track.flush()
+                    }
                 }
-                track.release()
             }
-        } catch (_: Exception) {
         }
-        activeTrack = null
+        abandonMediaAudioFocus()
     }
 
-    private fun playPcmBuffer(samples: ShortArray) {
+    private suspend fun playPcmBuffer(samples: ShortArray, gen: Long) {
         if (samples.isEmpty()) return
         val minBuf = AudioTrack.getMinBufferSize(
             MIX_SAMPLE_RATE,
@@ -1001,44 +1499,76 @@ class AudioStudioEngine(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(4096)
 
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(MIX_SAMPLE_RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(minBuf * 2)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(MIX_SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes((minBuf * 2).coerceAtLeast(8192))
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        }.getOrNull() ?: return
 
-        activeTrack = track
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track.release() }
+            return
+        }
+
+        requestMediaAudioFocus()
+        synchronized(trackLock) {
+            if (playbackGeneration.get() != gen) {
+                runCatching { track.release() }
+                abandonMediaAudioFocus()
+                return
+            }
+            activeTrack = track
+            runCatching { track.setVolume(if (masterMuted) 0f else 1f) }
+        }
+
         try {
             track.play()
             var offset = 0
             val chunkSize = 2048
-            while (offset < samples.size && activeTrack === track) {
+            while (offset < samples.size && playbackGeneration.get() == gen) {
                 val count = min(chunkSize, samples.size - offset)
-                val written = track.write(samples, offset, count)
+                val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
                 if (written <= 0) break
                 offset += written
             }
-        } catch (_: Exception) {
+            // Write 180ms tail silence & wait briefly so short previews never chop off the final syllable
+            if (playbackGeneration.get() == gen) {
+                val tail = ShortArray((MIX_SAMPLE_RATE * 0.18f).toInt())
+                runCatching { track.write(tail, 0, tail.size) }
+                delay(180L)
+            }
+        } catch (e: Exception) {
+            Log.w("AudioStudioEngine", "Preview playback error: ${e.message}")
         } finally {
-            try {
+            synchronized(trackLock) {
                 if (activeTrack === track) {
-                    track.stop()
-                    track.release()
                     activeTrack = null
                 }
-            } catch (_: Exception) {
+            }
+            runCatching {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    track.pause()
+                    track.flush()
+                    track.stop()
+                }
+            }
+            runCatching { track.release() }
+            if (playbackGeneration.get() == gen) {
+                abandonMediaAudioFocus()
             }
         }
     }
@@ -1143,6 +1673,11 @@ class AudioStudioEngine(private val context: Context) {
             val mime = format.getString(MediaFormat.KEY_MIME)!!
             var srcSampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            }
 
             val codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -1192,6 +1727,9 @@ class AudioStudioEngine(private val context: Context) {
                         if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channelCount = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         }
+                        if (of.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = of.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
                     }
                 }
             }
@@ -1199,12 +1737,22 @@ class AudioStudioEngine(private val context: Context) {
             codec.release()
 
             val raw = outBytes.toByteArray()
-            val interleaved = ShortArray(raw.size / 2)
-            ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(interleaved)
+            val interleaved = if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                val floatCount = raw.size / 4
+                val fb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                ShortArray(floatCount) {
+                    (fb.get().coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+                }
+            } else {
+                ShortArray(raw.size / 2).also { arr ->
+                    ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(arr)
+                }
+            }
             val mono = downmixToMono(interleaved, channelCount.coerceAtLeast(1))
             val resampled = resampleLinear(mono, srcSampleRate, MIX_SAMPLE_RATE)
             return DecodedPcmAudio(MIX_SAMPLE_RATE, resampled)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AudioStudioEngine", "decodeFileToPcm failed for ${file.name}: ${e.message}")
             return DecodedPcmAudio(MIX_SAMPLE_RATE, ShortArray(0))
         } finally {
             try { extractor.release() } catch (_: Exception) {}
@@ -1215,38 +1763,89 @@ class AudioStudioEngine(private val context: Context) {
         return try {
             val bytes = file.readBytes()
             if (bytes.size < 44) return null
-            val header = String(bytes, 0, 4)
-            if (header != "RIFF") return null
+            if (String(bytes, 0, 4) != "RIFF" || String(bytes, 8, 4) != "WAVE") return null
             val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-            val channels = bb.getShort(22).toInt().coerceAtLeast(1)
-            val sampleRate = bb.getInt(24).coerceAtLeast(8000)
-            val bitsPerSample = bb.getShort(34).toInt()
-            if (bitsPerSample != 16) return null
 
-            // Locate "data" chunk
+            var audioFormat = 1
+            var channels = 1
+            var sampleRate = 0
+            var bitsPerSample = 16
+            var dataOffset = -1
+            var dataSize = 0
+
+            // Properly walk RIFF chunks with 2-byte word alignment (handles JUNK/LIST/fact chunks & streaming headers)
             var pos = 12
-            var dataOffset = 44
-            var dataSize = bytes.size - 44
             while (pos + 8 <= bytes.size) {
                 val chunkId = String(bytes, pos, 4)
-                val chunkSize = bb.getInt(pos + 4)
-                if (chunkId == "data") {
-                    dataOffset = pos + 8
-                    dataSize = min(chunkSize, bytes.size - dataOffset)
-                    break
+                val rawChunkSize = bb.getInt(pos + 4)
+                val chunkDataStart = pos + 8
+                when (chunkId) {
+                    "fmt " -> {
+                        if (chunkDataStart + 16 <= bytes.size) {
+                            audioFormat = bb.getShort(chunkDataStart).toInt() and 0xFFFF
+                            channels = (bb.getShort(chunkDataStart + 2).toInt() and 0xFFFF).coerceAtLeast(1)
+                            sampleRate = bb.getInt(chunkDataStart + 4).coerceAtLeast(8000)
+                            bitsPerSample = bb.getShort(chunkDataStart + 14).toInt() and 0xFFFF
+                        }
+                    }
+                    "data" -> {
+                        dataOffset = chunkDataStart
+                        val remaining = (bytes.size - dataOffset).coerceAtLeast(0)
+                        // Some Android TTS engines write 0 or 0xFFFFFFFF (-1) in data chunk size
+                        dataSize = if (rawChunkSize <= 0 || rawChunkSize > remaining) remaining else rawChunkSize
+                        break
+                    }
                 }
-                pos += 8 + chunkSize.coerceAtLeast(0)
+                val safeSize = if (rawChunkSize < 0) bytes.size else rawChunkSize
+                val padded = safeSize + (safeSize and 1)
+                if (chunkDataStart + padded <= pos) break
+                pos = chunkDataStart + padded
             }
-            val sampleCount = dataSize / 2
-            val interleaved = ShortArray(sampleCount)
-            ByteBuffer.wrap(bytes, dataOffset, sampleCount * 2)
-                .order(ByteOrder.LITTLE_ENDIAN)
-                .asShortBuffer()
-                .get(interleaved)
+
+            if (dataOffset < 0 || dataSize <= 0 || sampleRate <= 0) return null
+
+            val interleaved: ShortArray = when {
+                (audioFormat == 1 || audioFormat == 65534) && bitsPerSample == 16 -> {
+                    val count = dataSize / 2
+                    ShortArray(count).also { arr ->
+                        ByteBuffer.wrap(bytes, dataOffset, count * 2)
+                            .order(ByteOrder.LITTLE_ENDIAN)
+                            .asShortBuffer()
+                            .get(arr)
+                    }
+                }
+                (audioFormat == 1 || audioFormat == 65534) && bitsPerSample == 8 -> {
+                    ShortArray(dataSize) { i ->
+                        (((bytes[dataOffset + i].toInt() and 0xFF) - 128) shl 8).toShort()
+                    }
+                }
+                (audioFormat == 1 || audioFormat == 65534) && bitsPerSample == 24 -> {
+                    val count = dataSize / 3
+                    ShortArray(count) { i ->
+                        val off = dataOffset + i * 3
+                        val b1 = bytes[off + 1].toInt() and 0xFF
+                        val b2 = bytes[off + 2].toInt()
+                        ((b2 shl 8) or b1).toShort()
+                    }
+                }
+                audioFormat == 3 && bitsPerSample == 32 -> {
+                    val count = dataSize / 4
+                    val fb = ByteBuffer.wrap(bytes, dataOffset, count * 4)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .asFloatBuffer()
+                    ShortArray(count) {
+                        (fb.get().coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
+                    }
+                }
+                else -> return null
+            }
+
+            if (interleaved.isEmpty()) return null
             val mono = downmixToMono(interleaved, channels)
             val resampled = resampleLinear(mono, sampleRate, MIX_SAMPLE_RATE)
             DecodedPcmAudio(MIX_SAMPLE_RATE, resampled)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("AudioStudioEngine", "readWavFile failed for ${file.name}: ${e.message}")
             null
         }
     }

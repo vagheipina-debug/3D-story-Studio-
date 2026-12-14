@@ -113,6 +113,7 @@ data class StudioUiState(
     val playbackTimeSec: Float = 0f,
     val isPlaying: Boolean = false,
     val playbackSpeed: Float = 1f,
+    val isAudioMuted: Boolean = false,
     val selectedCharacterId: String? = null,
     val selectedPropId: String? = null,
     val selectedEventId: String? = null,
@@ -434,12 +435,71 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val project = _uiState.value.activeProject ?: return
         val total = project.totalDurationSec
         val startFrom = if (_uiState.value.playbackTimeSec >= total - 0.08f) 0f else _uiState.value.playbackTimeSec
+        val speed = _uiState.value.playbackSpeed
         _uiState.update { it.copy(isPlaying = true, playbackTimeSec = startFrom, manualCameraOverride = false) }
-        audioEngine.startTimelineAudioPlayback(viewModelScope, project, startFrom)
+        audioEngine.startTimelineAudioPlayback(
+            scope = viewModelScope,
+            project = project,
+            startTimeSec = startFrom,
+            playbackSpeed = speed,
+            skipDemoVoicePlaceholders = true
+        )
 
         playbackJob?.cancel()
         playbackJob = viewModelScope.launch {
             var lastNs = System.nanoTime()
+            var lastLiveSpokenSubId: String? = null
+
+            fun triggerLiveTtsIfNeeded(proj: StoryProject, timeSec: Float, curSpeed: Float) {
+                if (_uiState.value.isAudioMuted) return
+                val activeSub = proj.timelineEvents.lastOrNull { ev ->
+                    ev.trackType == TrackType.SUBTITLE &&
+                        !ev.subtitleText.isNullOrBlank() &&
+                        timeSec >= ev.startTimeSec &&
+                        timeSec <= ev.endTimeSec
+                }
+                if (activeSub == null) {
+                    return
+                }
+                if (activeSub.id == lastLiveSpokenSubId) return
+
+                // Check whether a real (non-demo) existing audio clip covers this dialogue window
+                val matchingRealDialogue = proj.timelineEvents.any { dlg ->
+                    dlg.trackType == TrackType.DIALOGUE &&
+                        timeSec >= dlg.startTimeSec - 0.05f &&
+                        timeSec <= dlg.endTimeSec + 0.05f &&
+                        proj.audioAssets.any { a ->
+                            a.fileName.equals(dlg.audioFileName, ignoreCase = true) &&
+                                !AudioStudioEngine.isDemoPlaceholderAsset(a) &&
+                                File(a.localFilePath).exists() &&
+                                !a.muted
+                        }
+                }
+                if (matchingRealDialogue) {
+                    lastLiveSpokenSubId = activeSub.id
+                    return
+                }
+
+                lastLiveSpokenSubId = activeSub.id
+                val speaker = activeSub.characterName?.let { name ->
+                    proj.characters.firstOrNull {
+                        it.name.equals(name, ignoreCase = true) ||
+                            it.alias.equals(name, ignoreCase = true) ||
+                            it.aliases.any { a -> a.equals(name, ignoreCase = true) }
+                    }
+                }
+                audioEngine.speakLiveDialogue(
+                    scope = viewModelScope,
+                    dialogueText = activeSub.subtitleText.orEmpty(),
+                    character = speaker,
+                    activeProjectLangCode = proj.activeLanguageCode,
+                    playbackSpeed = curSpeed
+                )
+            }
+
+            // Trigger immediately for any unvoiced line active at startFrom
+            triggerLiveTtsIfNeeded(project, startFrom, speed)
+
             while (isActive && _uiState.value.isPlaying) {
                 delay(16L)
                 val nowNs = System.nanoTime()
@@ -454,6 +514,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     break
                 } else {
                     _uiState.update { it.copy(playbackTimeSec = nextT) }
+                    triggerLiveTtsIfNeeded(proj, nextT, state.playbackSpeed)
                 }
             }
         }
@@ -486,7 +547,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        _uiState.update { it.copy(playbackSpeed = speed.coerceIn(0.25f, 2f)) }
+        val clamped = speed.coerceIn(0.25f, 2f)
+        _uiState.update { it.copy(playbackSpeed = clamped) }
+        audioEngine.setPlaybackSpeed(clamped)
+    }
+
+    fun toggleAudioMute() {
+        val nextMuted = !_uiState.value.isAudioMuted
+        audioEngine.setMasterMuted(nextMuted)
+        _uiState.update { it.copy(isAudioMuted = nextMuted) }
+        showToast(if (nextMuted) "Audio muted" else "Audio unmuted")
     }
 
     // --- Viewport & Camera ---
@@ -1006,17 +1076,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             autoSpawnMissing = true
         )
         val activeCast = if (parsed.resolvedCharacters.isNotEmpty()) parsed.resolvedCharacters else project.characters
-        val existingFileNames = project.audioAssets.map { it.fileName.lowercase() }.toMutableSet()
+        val realExistingAssetMap = project.audioAssets
+            .filter { !AudioStudioEngine.isDemoPlaceholderAsset(it) && File(it.localFilePath).exists() }
+            .associateBy { it.fileName.lowercase() }
+        val reservedFileNames = realExistingAssetMap.keys.toMutableSet()
+
         val unvoicedCmds = parsed.statements
             .filterIsInstance<ScriptStatement.CharacterActionCmd>()
             .filter { cmd ->
-                !cmd.dialogueText.isNullOrBlank() &&
-                    (cmd.audioFileName.isNullOrBlank() || cmd.audioFileName.lowercase() !in existingFileNames)
+                val hasDialogue = !cmd.dialogueText.isNullOrBlank()
+                val existingReal = cmd.audioFileName?.lowercase()?.let { realExistingAssetMap[it] }
+                hasDialogue && existingReal == null
             }
 
         if (unvoicedCmds.isEmpty()) {
             compileScriptToTimeline()
-            showToast("All script dialogue lines already have voice audio")
+            showToast("All script dialogue lines already have real voice audio")
             return
         }
 
@@ -1048,14 +1123,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (dialogue.isEmpty()) continue
 
                 val safePrefix = character.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "actor" }
-                var takeIdx = (perCharTakeCounter[safePrefix] ?: 0) + 1
-                var candidateFileName = "${safePrefix}_${"%02d".format(takeIdx)}.wav"
-                while (candidateFileName.lowercase() in existingFileNames) {
-                    takeIdx++
-                    candidateFileName = "${safePrefix}_${"%02d".format(takeIdx)}.wav"
+                // Reuse existing filename if upgrading a demo cue placeholder (e.g. sheru_01.wav)
+                val requestedDemoName = cmd.audioFileName?.takeIf {
+                    it.lowercase().endsWith(".wav") && it.lowercase() !in reservedFileNames
                 }
-                perCharTakeCounter[safePrefix] = takeIdx
-                existingFileNames.add(candidateFileName.lowercase())
+                val candidateFileName = if (requestedDemoName != null) {
+                    reservedFileNames.add(requestedDemoName.lowercase())
+                    requestedDemoName
+                } else {
+                    var takeIdx = (perCharTakeCounter[safePrefix] ?: 0) + 1
+                    var name = "${safePrefix}_${"%02d".format(takeIdx)}.wav"
+                    while (name.lowercase() in reservedFileNames) {
+                        takeIdx++
+                        name = "${safePrefix}_${"%02d".format(takeIdx)}.wav"
+                    }
+                    perCharTakeCounter[safePrefix] = takeIdx
+                    reservedFileNames.add(name.lowercase())
+                    name
+                }
 
                 val res = audioEngine.synthesizeTtsToAsset(
                     dialogueText = dialogue,
@@ -1071,12 +1156,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     val lineIdx = cmd.line - 1
                     if (lineIdx in lines.indices) {
                         val original = lines[lineIdx]
-                        val closeBracket = original.indexOf(']')
-                        if (closeBracket > 0 && !original.substring(0, closeBracket).contains("audio:", ignoreCase = true)) {
-                            val cleanSubtitle = asset.generatedDialogueText?.takeIf { it.isNotBlank() } ?: dialogue
-                            val headWithAudio = original.substring(0, closeBracket) + " | audio: ${asset.fileName}]"
-                            lines[lineIdx] = "$headWithAudio: \"$cleanSubtitle\""
-                        }
+                        val cleanSubtitle = asset.generatedDialogueText?.takeIf { it.isNotBlank() } ?: dialogue
+                        lines[lineIdx] = rewriteScriptLineWithAudio(
+                            originalLine = original,
+                            characterName = character.name,
+                            audioFileName = asset.fileName,
+                            cleanSubtitle = cleanSubtitle
+                        )
                     }
                 }.onFailure { err ->
                     lastError = err
@@ -1091,7 +1177,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         bannerError = StudioBannerError(
                             title = "Script Offline TTS Failed",
                             detail = lastError?.message
-                                ?: "Android built-in Text-to-Speech could not synthesize the script dialogue. Verify offline TTS voice data is installed on this device."
+                                ?: "Android built-in Text-to-Speech could not synthesize the script dialogue. Verify TTS voice data is installed on this device."
                         )
                     )
                 }
@@ -1099,11 +1185,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             val updatedScript = lines.joinToString("\n")
-            val combinedAssets = project.audioAssets + generatedAssets
+            val generatedNamesLower = generatedAssets.map { it.fileName.lowercase() }.toSet()
+            val mergedAssets = project.audioAssets.filterNot { it.fileName.lowercase() in generatedNamesLower } + generatedAssets
             val recompiled = ScriptEngine.compile(
                 scriptText = updatedScript,
                 characters = activeCast,
-                audioAssets = combinedAssets,
+                audioAssets = mergedAssets,
                 pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
                 autoSpawnMissing = true
             )
@@ -1113,11 +1200,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     if (it.code == p.activeLanguageCode) it.copy(scriptText = updatedScript) else it
                 }
                 val firstScene = recompiled.events.firstOrNull { it.trackType == TrackType.SCENE }
+                val nextAssets = p.audioAssets.filterNot { it.fileName.lowercase() in generatedNamesLower } + generatedAssets
                 p.copy(
                     scriptText = updatedScript,
                     languageVersions = updatedLangs,
                     characters = if (recompiled.resolvedCharacters.isNotEmpty()) recompiled.resolvedCharacters else activeCast,
-                    audioAssets = p.audioAssets + generatedAssets,
+                    audioAssets = nextAssets,
                     timelineEvents = if (recompiled.events.isNotEmpty()) recompiled.events else p.timelineEvents,
                     activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
                     lighting = firstScene?.lighting?.let { SceneEvaluator.lightingPresetDefaults(it) } ?: p.lighting
@@ -1133,6 +1221,37 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
             showToast("Generated ${generatedAssets.size} silence-trimmed voice takes & locked timeline sync!")
         }
+    }
+
+    private fun rewriteScriptLineWithAudio(
+        originalLine: String,
+        characterName: String,
+        audioFileName: String,
+        cleanSubtitle: String
+    ): String {
+        val trimmed = originalLine.trim()
+        val openBracket = trimmed.indexOf('[')
+        val closeBracket = trimmed.indexOf(']')
+        if (openBracket == 0 && closeBracket > 0) {
+            val headInner = trimmed.substring(1, closeBracket)
+            val updatedHeadInner = if (headInner.contains("audio:", ignoreCase = true)) {
+                headInner.replace(Regex("""audio\s*:\s*[^|\]]+""", RegexOption.IGNORE_CASE), "audio: $audioFileName")
+            } else {
+                "$headInner | audio: $audioFileName"
+            }
+            val rest = trimmed.substring(closeBracket + 1)
+            val firstQuote = rest.indexOf('"')
+            val lastQuote = rest.lastIndexOf('"')
+            val updatedRest = if (firstQuote >= 0 && lastQuote > firstQuote) {
+                // Preserve any companion tags before or after the quoted dialogue (e.g. [VFX: DUST] [CHEEKU: RUN])
+                rest.substring(0, firstQuote + 1) + cleanSubtitle + rest.substring(lastQuote)
+            } else {
+                ": \"$cleanSubtitle\""
+            }
+            return "[$updatedHeadInner]$updatedRest"
+        }
+        // Plain script format (e.g. SHERU: "Hello") -> structured format with audio link
+        return "[$characterName, talk | audio: $audioFileName]: \"$cleanSubtitle\""
     }
 
     fun switchLanguageVersion(langCode: String) {

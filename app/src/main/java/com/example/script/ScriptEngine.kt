@@ -12,6 +12,7 @@ import com.example.model.DiagnosticSeverity
 import com.example.model.EnvironmentPreset
 import com.example.model.FacialExpression
 import com.example.model.LightingPreset
+import com.example.model.ReactionBubbleType
 import com.example.model.RigType
 import com.example.model.ScriptDiagnostic
 import com.example.model.TimelineEvent
@@ -65,6 +66,7 @@ sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
         val startSec: Float?,
         val direction: String? = null,
         val heldItem: String? = null,
+        val reactionBubbleName: String? = null,
         val attachToPreviousTake: Boolean = false,
         val isSilentActionCue: Boolean = false
     ) : ScriptStatement(line, raw)
@@ -82,6 +84,16 @@ sealed class ScriptStatement(val lineNumber: Int, val rawLine: String) {
         val line: Int,
         val raw: String,
         val vfxName: String,
+        val targetName: String?,
+        val durationSec: Float?,
+        val startSec: Float?,
+        val attachToPreviousTake: Boolean = false
+    ) : ScriptStatement(line, raw)
+
+    data class ReactionCmd(
+        val line: Int,
+        val raw: String,
+        val reactionName: String,
         val targetName: String?,
         val durationSec: Float?,
         val startSec: Float?,
@@ -139,7 +151,7 @@ object ScriptEngine {
 
     private val KNOWN_KEYWORDS = setOf(
         "SCENE", "CAM", "CAMERA", "CHAR", "CHARACTER", "ANIMATION", "ACTION", "MOVE",
-        "EXPRESSION", "VFX", "SFX", "MUSIC", "SUBTITLE", "WAIT", "TRANSITION"
+        "EXPRESSION", "REACTION", "BUBBLE", "VFX", "SFX", "MUSIC", "SUBTITLE", "WAIT", "TRANSITION"
     )
 
     private val STANDALONE_LOCOMOTION_TAGS = setOf(
@@ -299,7 +311,7 @@ object ScriptEngine {
                     kw == "CHAR" -> 1
                     kw == "CAM" || kw == "CAMERA" -> 2
                     i == primaryDialogueIndex -> 3
-                    kw == "ACTION" || kw == "MOVE" || kw == "VFX" || kw == "SFX" -> 4
+                    kw == "ACTION" || kw == "MOVE" || kw == "VFX" || kw == "SFX" || kw == "REACTION" || kw == "BUBBLE" -> 4
                     else -> 4
                 }
             }
@@ -602,10 +614,47 @@ object ScriptEngine {
                     )
                 }
 
+                "REACTION", "BUBBLE" -> {
+                    // Supports: [REACTION: !], [REACTION: ?, target=RAJU], [REACTION: SHERU -> !!]
+                    val firstPos = positional.getOrNull(0).orEmpty()
+                    val arrowParts = ARROW_SPLIT_REGEX.split(firstPos).map { it.trim() }.filter { it.isNotEmpty() }
+                    val (bubbleRaw, targetChar) = if (arrowParts.size >= 2) {
+                        arrowParts[1] to (params["target"] ?: params["character"] ?: arrowParts[0])
+                    } else {
+                        val b = firstPos.ifBlank { params["type"] ?: params["symbol"] ?: "!" }
+                        val t = params["target"] ?: params["character"] ?: positional.getOrNull(1)
+                        b to t
+                    }
+                    statements.add(
+                        ScriptStatement.ReactionCmd(
+                            line = lineNumber,
+                            raw = trimmed,
+                            reactionName = bubbleRaw,
+                            targetName = targetChar,
+                            durationSec = parseDurationSeconds(params["duration"]),
+                            startSec = parseDurationSeconds(params["start"]),
+                            attachToPreviousTake = attachCompanion
+                        )
+                    )
+                }
+
                 "VFX" -> {
                     val vfxName = positional.getOrNull(0) ?: params["type"] ?: params["effect"]
                     if (vfxName.isNullOrBlank()) {
                         diagnostics.add(ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "VFX requires an effect name (e.g. DUST, SWEAT, SPEED_LINES, SPARKS).", trimmed))
+                    } else if (ReactionBubbleType.fromScriptName(vfxName) != null && VfxType.fromScriptName(vfxName) == null) {
+                        // Also allow [VFX: !] or [VFX: ?] or [VFX: EXCLAMATION] seamlessly
+                        statements.add(
+                            ScriptStatement.ReactionCmd(
+                                line = lineNumber,
+                                raw = trimmed,
+                                reactionName = vfxName,
+                                targetName = params["target"] ?: params["character"] ?: positional.getOrNull(1),
+                                durationSec = parseDurationSeconds(params["duration"]),
+                                startSec = parseDurationSeconds(params["start"]),
+                                attachToPreviousTake = attachCompanion
+                            )
+                        )
                     } else {
                         statements.add(
                             ScriptStatement.VfxCmd(
@@ -811,6 +860,7 @@ object ScriptEngine {
                         startSec = parseDurationSeconds(params["start"]),
                         direction = dir,
                         heldItem = held,
+                        reactionBubbleName = params["reaction"] ?: params["bubble"],
                         attachToPreviousTake = attachCompanion,
                         isSilentActionCue = false
                     )
@@ -1133,8 +1183,17 @@ object ScriptEngine {
                         )
                         continue
                     }
+                    val normalizedPresetInput = stmt.presetName.trim().lowercase().replace("_", " ")
                     val movement = stmt.movementName?.let { CameraMovement.fromScriptName(it) }
-                        ?: if (preset == CameraPreset.TRACKING_SHOT) CameraMovement.FOLLOW_CHARACTER else CameraMovement.STATIC
+                        ?: when {
+                            preset == CameraPreset.TRACKING_SHOT -> CameraMovement.FOLLOW_CHARACTER
+                            preset == CameraPreset.WHIP_PAN -> CameraMovement.WHIP_PAN
+                            preset == CameraPreset.DOLLY_ZOOM -> CameraMovement.DOLLY_ZOOM
+                            preset == CameraPreset.CRANE_DOWN -> CameraMovement.CRANE_DOWN
+                            preset == CameraPreset.DUTCH_TILT -> CameraMovement.DUTCH_TILT
+                            normalizedPresetInput.contains("push") -> CameraMovement.SLOW_PUSH_IN
+                            else -> CameraMovement.STATIC
+                        }
 
                     val targetChar = stmt.targetName?.let { target ->
                         val resolved = resolveCharacter(target)
@@ -1338,6 +1397,7 @@ object ScriptEngine {
                             targetY = stmt.posY,
                             targetZ = resolvedPosZ,
                             heldItem = stmt.heldItem,
+                            reactionBubble = ReactionBubbleType.fromScriptName(stmt.reactionBubbleName),
                             sourceLine = stmt.line
                         )
                     )
@@ -1434,6 +1494,39 @@ object ScriptEngine {
                             durationSec = dur,
                             characterName = targetChar,
                             vfxType = vfx,
+                            sourceLine = stmt.line
+                        )
+                    )
+                    lastPendingVfxIdx = if (!stmt.attachToPreviousTake && stmt.durationSec == null) events.lastIndex else null
+                }
+
+                is ScriptStatement.ReactionCmd -> {
+                    val bubble = ReactionBubbleType.fromScriptName(stmt.reactionName)
+                    if (bubble == null) {
+                        diagnostics.add(
+                            ScriptDiagnostic(
+                                stmt.line,
+                                DiagnosticSeverity.WARNING,
+                                "Unknown reaction bubble '${stmt.reactionName}'. Supported: !, ?, !!, NONE.",
+                                stmt.raw
+                            )
+                        )
+                        continue
+                    }
+                    val targetChar = stmt.targetName?.let { resolveCharacter(it)?.name ?: it }
+                        ?: lastActiveCharacterName
+                    if (targetChar != null) recordInActiveScene(targetChar)
+                    val start = stmt.startSec ?: if (stmt.attachToPreviousTake) lastTakeStartSec else cursorSec
+                    val dur = stmt.durationSec ?: if (stmt.attachToPreviousTake) lastTakeDurationSec else 1.5f
+                    events.add(
+                        TimelineEvent(
+                            id = nextId("vfx"),
+                            trackType = TrackType.VFX,
+                            label = if (targetChar != null) "Reaction ${bubble.symbol} ($targetChar)" else "Reaction ${bubble.symbol}",
+                            startTimeSec = start,
+                            durationSec = dur,
+                            characterName = targetChar,
+                            reactionBubble = bubble,
                             sourceLine = stmt.line
                         )
                     )

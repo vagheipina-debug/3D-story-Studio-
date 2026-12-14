@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -79,6 +81,7 @@ import com.example.ui.theme.StudioBgPrimary
 import com.example.ui.theme.StudioBgSecondary
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioElevatedPanel
+import com.example.ui.theme.StudioError
 import com.example.ui.theme.StudioPanelBg
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioTextPrimary
@@ -458,6 +461,26 @@ private fun PlaybackTransportBar(
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(Icons.Outlined.SkipNext, contentDescription = "Next frame", tint = StudioTextSecondary)
+            }
+            IconButton(
+                onClick = { viewModel.toggleAudioMute() },
+                modifier = Modifier.size(36.dp).testTag("transport_mute_button")
+            ) {
+                Icon(
+                    imageVector = if (state.isAudioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (state.isAudioMuted) "Unmute audio" else "Mute audio",
+                    tint = if (state.isAudioMuted) StudioError else StudioAccentPrimary
+                )
+            }
+            IconButton(
+                onClick = { viewModel.toggleAudioMute() },
+                modifier = Modifier.size(36.dp).testTag("transport_mute_button")
+            ) {
+                Icon(
+                    imageVector = if (state.isAudioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (state.isAudioMuted) "Unmute audio" else "Mute audio",
+                    tint = if (state.isAudioMuted) StudioError else StudioAccentPrimary
+                )
             }
 
             Column(modifier = Modifier.weight(1f).padding(start = 6.dp)) {

@@ -14,6 +14,7 @@ import com.example.model.HairStyle
 import com.example.model.LightingPreset
 import com.example.model.MouthStyle
 import com.example.model.PreviewQuality
+import com.example.model.ReactionBubbleType
 import com.example.model.RigType
 import com.example.model.StyleRenderConfig
 import java.nio.ByteBuffer
@@ -22,7 +23,9 @@ import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -48,11 +51,19 @@ class StudioGLRenderer(
     private var viewportWidth = 720
     private var viewportHeight = 1280
 
+    private enum class MeshShape { CUBE, SPHERE, CYLINDER }
+
     private var boxProgram = 0
     private var outlineProgram = 0
     private var skyProgram = 0
     private var cubeBuffer: FloatBuffer? = null
+    private var sphereBuffer: FloatBuffer? = null
+    private var sphereVertexCount = 0
+    private var cylinderBuffer: FloatBuffer? = null
+    private var cylinderVertexCount = 0
     private var quadBuffer: FloatBuffer? = null
+    private var activeMeshShape = MeshShape.CUBE
+    private var currentCamEye = Vec3(0f, 2f, 7f)
 
     private var cachedEnvPreset: EnvironmentPreset? = null
     private var cachedEnvParts: List<BoxPart> = emptyList()
@@ -157,6 +168,12 @@ class StudioGLRenderer(
         skyFadeAlpha = GLES20.glGetUniformLocation(skyProgram, "uFadeAlpha")
 
         cubeBuffer = createFloatBuffer(UNIT_CUBE_VERTICES)
+        val sphereVerts = buildUnitSphereVertices(slices = 14, stacks = 10)
+        sphereVertexCount = sphereVerts.size / 6
+        sphereBuffer = createFloatBuffer(sphereVerts)
+        val cylVerts = buildUnitCylinderVertices(sides = 10)
+        cylinderVertexCount = cylVerts.size / 6
+        cylinderBuffer = createFloatBuffer(cylVerts)
         quadBuffer = createFloatBuffer(FULLSCREEN_QUAD)
     }
 
@@ -187,18 +204,29 @@ class StudioGLRenderer(
         val quality = frame.previewQuality
         val is25D = style.animationStyle == AnimationStyle.LAYERED_2_5D
         val isToon = style.animationStyle == AnimationStyle.CEL_TOON_3D
+        val isNoodleRig = style.animationStyle == AnimationStyle.NOODLE_RIG
 
         val (topSky, bottomSky, lightDir, lightCol) = resolveAtmosphere(frame)
         drawSkyGradient(topSky, bottomSky, 0f)
 
         val aspect = viewportWidth.toFloat() / viewportHeight.toFloat()
         Matrix.perspectiveM(projMatrix, 0, frame.camera.fov, aspect, 0.2f, 95f)
+        currentCamEye = frame.camera.eye
         Matrix.setLookAtM(
             viewMatrix, 0,
             frame.camera.eye.x, frame.camera.eye.y, frame.camera.eye.z,
             frame.camera.lookAt.x, frame.camera.lookAt.y, frame.camera.lookAt.z,
             0f, 1f, 0f
         )
+        // Support motivated camera roll (Dutch Tilt & Whip Pan snap-roll impulse)
+        if (abs(frame.camera.rollDeg) > 0.01f) {
+            val rollMat = FloatArray(16)
+            val rolledView = FloatArray(16)
+            Matrix.setIdentityM(rollMat, 0)
+            Matrix.rotateM(rollMat, 0, frame.camera.rollDeg, 0f, 0f, 1f)
+            Matrix.multiplyMM(rolledView, 0, rollMat, 0, viewMatrix, 0)
+            System.arraycopy(rolledView, 0, viewMatrix, 0, 16)
+        }
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         // Configure main shader uniforms according to Animation Style & Performance Mode
@@ -206,19 +234,22 @@ class StudioGLRenderer(
             AnimationStyle.LOW_POLY_3D -> 0f
             AnimationStyle.LAYERED_2_5D -> 1f
             AnimationStyle.CEL_TOON_3D -> 2f
+            AnimationStyle.NOODLE_RIG -> 3f
         }
         val effectiveToon = when {
+            isNoodleRig -> 0.85f
             quality == PreviewQuality.LOW && !isToon -> 0f
             isToon -> style.toonShadingIntensity.coerceIn(0.45f, 1f)
             else -> style.toonShadingIntensity * 0.6f
         }
         val effectiveLightScale = style.lightingIntensity.coerceIn(0.4f, 1.6f)
-        val effectiveSpecular = when (quality) {
-            PreviewQuality.LOW -> 0f
-            PreviewQuality.MEDIUM -> if (isToon) 0.26f else 0.14f
-            PreviewQuality.HIGH -> if (isToon) 0.42f else 0.24f
+        val effectiveSpecular = when {
+            isNoodleRig -> 0f // Flat matte cartoon look — zero plastic gloss
+            quality == PreviewQuality.LOW -> 0f
+            quality == PreviewQuality.MEDIUM -> if (isToon) 0.26f else 0.14f
+            else -> if (isToon) 0.42f else 0.24f
         }
-        val effectiveFlat = if (style.flatShadingEnabled || quality == PreviewQuality.LOW) 1f else 0f
+        val effectiveFlat = if (!isNoodleRig && (style.flatShadingEnabled || quality == PreviewQuality.LOW)) 1f else 0f
 
         configureMainShader(
             lightDir = lightDir,
@@ -235,13 +266,19 @@ class StudioGLRenderer(
             specularBoost = effectiveSpecular
         )
 
-        // Configure outline parameters
-        val drawCharOutlines = style.outlinesEnabled || isToon
-        val drawPropOutlines = drawCharOutlines && quality != PreviewQuality.LOW && (isToon || style.outlineThickness >= 0.8f)
-        val (oR, oG, oB) = WorldGeometry.hexToRgb(style.outlineColorHex, Triple(0.07f, 0.08f, 0.12f))
+        // Configure outline parameters (Noodle-Rig uses warm dark-brown ink #2A1612 on characters, no ink on props)
+        val drawCharOutlines = style.outlinesEnabled || isToon || isNoodleRig
+        val drawPropOutlines = !isNoodleRig && drawCharOutlines && quality != PreviewQuality.LOW && (isToon || style.outlineThickness >= 0.8f)
+        val effectiveOutlineHex = if (isNoodleRig && style.outlineColorHex.equals("#12151E", ignoreCase = true)) {
+            NOODLE_DARK_BROWN_INK_HEX
+        } else {
+            style.outlineColorHex
+        }
+        val (oR, oG, oB) = WorldGeometry.hexToRgb(effectiveOutlineHex, Triple(0.165f, 0.086f, 0.071f))
         outlineR = oR; outlineG = oG; outlineB = oB
         val qualityThicknessScale = if (quality == PreviewQuality.LOW) 0.8f else 1.0f
-        currentOutlineWidth = (0.0085f * style.outlineThickness.coerceIn(0.35f, 2.2f) * qualityThicknessScale)
+        val noodleScale = if (isNoodleRig) 1.18f else 1.0f
+        currentOutlineWidth = (0.0085f * style.outlineThickness.coerceIn(0.35f, 2.2f) * qualityThicknessScale * noodleScale)
 
         // 1. Environment Geometry (cached per preset, with custom Ground/Backdrop color overrides & 2.5D parallax)
         if (cachedEnvPreset != frame.environment) {
@@ -272,7 +309,7 @@ class StudioGLRenderer(
             }
         }
 
-        // 4. Articulated Stylized Characters (with optional inverted-hull outlines)
+        // 4. Articulated Stylized Characters (with optional inverted-hull outlines & reaction bubbles)
         val shadowsOn = frame.shadowsEnabled && quality != PreviewQuality.LOW
         for (ec in frame.characters) {
             drawEvaluatedCharacter(
@@ -281,8 +318,12 @@ class StudioGLRenderer(
                 shadowStrength = style.shadowIntensity,
                 isSelected = ec.profile.id == frame.selectedCharacterId,
                 is25D = is25D,
+                isNoodleRig = isNoodleRig,
                 drawOutlines = drawCharOutlines
             )
+            if (ec.reactionBubble != ReactionBubbleType.NONE) {
+                drawReactionBubble(ec, isNoodleRig = isNoodleRig)
+            }
         }
 
         // 4b. Lightweight 3D VFX Particles (run foot dust puffs, sweat drops, sparks)
@@ -330,13 +371,16 @@ class StudioGLRenderer(
         val dist = turntableZoom.coerceIn(2.0f, 6.0f)
         val eyeX = sin(rad) * dist
         val eyeZ = cos(rad) * dist
+        currentCamEye = Vec3(eyeX, 1.55f, eyeZ)
         Matrix.setLookAtM(viewMatrix, 0, eyeX, 1.55f, eyeZ, 0f, 1.15f, 0f, 0f, 1f, 0f)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
+        val isNoodleRig = style.animationStyle == AnimationStyle.NOODLE_RIG
         val styleModeFloat = when (style.animationStyle) {
             AnimationStyle.LOW_POLY_3D -> 0f
             AnimationStyle.LAYERED_2_5D -> 1f
             AnimationStyle.CEL_TOON_3D -> 2f
+            AnimationStyle.NOODLE_RIG -> 3f
         }
         configureMainShader(
             lightDir = Vec3(0.45f, 0.82f, 0.55f),
@@ -347,15 +391,20 @@ class StudioGLRenderer(
             fogDensity = 0.008f,
             camPos = Vec3(eyeX, 1.55f, eyeZ),
             styleMode = styleModeFloat,
-            toonIntensity = style.toonShadingIntensity,
+            toonIntensity = if (isNoodleRig) 0.85f else style.toonShadingIntensity,
             shadowIntensity = style.shadowIntensity,
-            flatShading = if (style.flatShadingEnabled) 1f else 0f,
-            specularBoost = 0.28f
+            flatShading = if (!isNoodleRig && style.flatShadingEnabled) 1f else 0f,
+            specularBoost = if (isNoodleRig) 0f else 0.28f
         )
 
-        val (oR, oG, oB) = WorldGeometry.hexToRgb(style.outlineColorHex, Triple(0.07f, 0.08f, 0.12f))
+        val effectiveHex = if (isNoodleRig && style.outlineColorHex.equals("#12151E", ignoreCase = true)) {
+            NOODLE_DARK_BROWN_INK_HEX
+        } else {
+            style.outlineColorHex
+        }
+        val (oR, oG, oB) = WorldGeometry.hexToRgb(effectiveHex, Triple(0.165f, 0.086f, 0.071f))
         outlineR = oR; outlineG = oG; outlineB = oB
-        currentOutlineWidth = 0.009f * style.outlineThickness.coerceIn(0.35f, 2.2f)
+        currentOutlineWidth = 0.009f * style.outlineThickness.coerceIn(0.35f, 2.2f) * (if (isNoodleRig) 1.18f else 1.0f)
 
         // Turntable Pedestal
         drawBox(0f, -0.09f, 0f, 2.2f, 0.18f, 2.2f, 0.15f, 0.19f, 0.27f, 0f)
@@ -368,6 +417,13 @@ class StudioGLRenderer(
             t = turntableTimeSec * char.animationSpeed,
             mouthOpen = mouth
         )
+        val previewBubble = when {
+            char.reactionBubble != ReactionBubbleType.NONE -> char.reactionBubble
+            isNoodleRig && (char.expression == FacialExpression.SHOCKED || char.defaultAnimation.name == "SHOCKED") -> ReactionBubbleType.EXCLAMATION
+            isNoodleRig && (char.expression == FacialExpression.CONFUSED || char.defaultAnimation.name == "CONFUSED" || char.defaultAnimation.name == "THINKING") -> ReactionBubbleType.QUESTION
+            isNoodleRig && (char.expression == FacialExpression.ANGRY || char.defaultAnimation.name == "ANGRY") -> ReactionBubbleType.DOUBLE_EXCLAMATION
+            else -> ReactionBubbleType.NONE
+        }
         val evaluated = EvaluatedCharacter(
             profile = char,
             worldX = 0f,
@@ -378,7 +434,9 @@ class StudioGLRenderer(
             expression = char.expression,
             pose = pose,
             mouthOpen = mouth,
-            rigType = char.resolvedRigType
+            rigType = char.resolvedRigType,
+            reactionBubble = previewBubble,
+            reactionBubbleAgeSec = turntableTimeSec
         )
         drawEvaluatedCharacter(
             ec = evaluated,
@@ -386,8 +444,12 @@ class StudioGLRenderer(
             shadowStrength = style.shadowIntensity,
             isSelected = false,
             is25D = style.animationStyle == AnimationStyle.LAYERED_2_5D,
-            drawOutlines = style.outlinesEnabled || style.animationStyle == AnimationStyle.CEL_TOON_3D
+            isNoodleRig = isNoodleRig,
+            drawOutlines = style.outlinesEnabled || style.animationStyle == AnimationStyle.CEL_TOON_3D || isNoodleRig
         )
+        if (evaluated.reactionBubble != ReactionBubbleType.NONE) {
+            drawReactionBubble(evaluated, isNoodleRig = isNoodleRig)
+        }
     }
 
     private fun configureMainShader(
@@ -427,6 +489,7 @@ class StudioGLRenderer(
         shadowStrength: Float,
         isSelected: Boolean,
         is25D: Boolean,
+        isNoodleRig: Boolean = false,
         drawOutlines: Boolean
     ) {
         val c = ec.profile
@@ -436,6 +499,10 @@ class StudioGLRenderer(
         }
         if (c.species != CharacterSpecies.HUMAN) {
             drawEvaluatedAnimal(ec, shadowsEnabled, shadowStrength, isSelected, is25D, drawOutlines)
+            return
+        }
+        if (isNoodleRig) {
+            drawNoodleRigHuman(ec, shadowsEnabled, shadowStrength, isSelected, drawOutlines)
             return
         }
         val p = ec.pose
@@ -679,6 +746,476 @@ class StudioGLRenderer(
             endOutlinePass()
         }
         renderBodyPass(isOutlinePass = false)
+    }
+
+    /**
+     * RicksClips-inspired Noodle-Rig Shorts character renderer:
+     * - Uniform flat-white deadpan round head (#FFFFFF) with soft matte cel shadow & zero gloss
+     * - Screen-consistent dark-brown ink outline (#2A1612, never pure black)
+     * - Simple deadpan face (heavy flat lids, dot/oval eyes, minimal frown/wide shock/lip-sync mouth, no nose/cheeks)
+     * - Pear-shaped patterned torso + thin curved dark-brown noodle arms with white mittens & dark-slate noodle legs
+     */
+    private fun drawNoodleRigHuman(
+        ec: EvaluatedCharacter,
+        shadowsEnabled: Boolean,
+        shadowStrength: Float,
+        isSelected: Boolean,
+        drawOutlines: Boolean
+    ) {
+        val c = ec.profile
+        val p = ec.pose
+        val s = c.scale.coerceIn(0.65f, 1.55f)
+        val limb = c.limbLength.coerceIn(0.82f, 1.22f)
+        val tw = c.torsoWidth.coerceIn(0.84f, 1.24f)
+        // Uniform round head scale across cast for cohesive viral Shorts look
+        val hs = (0.98f + (c.headScale - 1.0f) * 0.25f).coerceIn(0.96f, 1.08f)
+
+        val (hairR, hairG, hairB) = WorldGeometry.hexToRgb(c.hairColorHex)
+        val (shirtR, shirtG, shirtB) = WorldGeometry.hexToRgb(c.shirtColorHex)
+        val (shoesR, shoesG, shoesB) = WorldGeometry.hexToRgb(c.shoesColorHex)
+        val (accR, accG, accB) = WorldGeometry.hexToRgb(c.accessoryColorHex)
+        val (trimR, trimG, trimB) = WorldGeometry.hexToRgb(c.accentColorHex, Triple(1f, 0.85f, 0.42f))
+
+        // Signature warm dark-brown noodle arms (#3A2418) & dark charcoal-plum legs (#2B2230)
+        val armR = 0.227f; val armG = 0.141f; val armB = 0.094f
+        val legR = 0.169f; val legG = 0.133f; val legB = 0.188f
+        val inkFaceR = 0.155f; val inkFaceG = 0.086f; val inkFaceB = 0.071f
+
+        if (shadowsEnabled) {
+            val jumpShadowScale = (1f - p.jumpArcY * 0.35f).coerceIn(0.42f, 1f)
+            val shadowAlpha = ((0.22f + shadowStrength * 0.42f) * jumpShadowScale).coerceIn(0.12f, 0.62f)
+            drawMatrixSphere(
+                FloatArray(16).also { Matrix.setIdentityM(it, 0) },
+                ec.worldX, 0.015f, ec.worldZ,
+                0.96f * s * jumpShadowScale, 0.018f, 0.84f * s * jumpShadowScale,
+                0.04f, 0.03f, 0.05f, emissive = 0f, alpha = shadowAlpha
+            )
+        }
+        if (isSelected) {
+            drawBox(ec.worldX, 0.024f, ec.worldZ, 1.24f * s, 0.02f, 1.24f * s, 0.39f, 0.52f, 1.0f, 0.85f, alpha = 0.52f)
+        }
+
+        val root = FloatArray(16)
+        Matrix.setIdentityM(root, 0)
+        Matrix.translateM(root, 0, ec.worldX, ec.worldY + (p.bobY + p.jumpArcY) * s, ec.worldZ)
+        Matrix.rotateM(root, 0, ec.rotationY, 0f, 1f, 0f)
+        Matrix.scaleM(root, 0, s, s, s)
+
+        val legH = 0.70f * limb
+        val hipY = legH + 0.05f
+        val torsoH = 0.68f
+
+        fun renderNoodlePass(isOutlinePass: Boolean) {
+            if (isOutlinePass) beginOutlinePass() else if (outlinePassActive) endOutlinePass()
+
+            // 1. Thin Curved Noodle Legs + Rounded Cartoon Shoes
+            drawNoodleLimb(
+                parent = root,
+                px = -0.145f * tw, py = hipY + 0.02f, pz = 0f,
+                pitchDeg = p.leftLegPitch, rollDeg = 2f,
+                length = legH, thickness = 0.088f,
+                limbR = legR, limbG = legG, limbB = legB,
+                tipR = shoesR, tipG = shoesG, tipB = shoesB,
+                isLeg = true, outlineOnly = isOutlinePass
+            )
+            drawNoodleLimb(
+                parent = root,
+                px = 0.145f * tw, py = hipY + 0.02f, pz = 0f,
+                pitchDeg = p.rightLegPitch, rollDeg = -2f,
+                length = legH, thickness = 0.088f,
+                limbR = legR, limbG = legG, limbB = legB,
+                tipR = shoesR, tipG = shoesG, tipB = shoesB,
+                isLeg = true, outlineOnly = isOutlinePass
+            )
+
+            // 2. Upper Body Hierarchy: Pear-Shaped Rounded Cloth Torso
+            val upper = root.clone()
+            Matrix.translateM(upper, 0, 0f, hipY, 0f)
+            Matrix.rotateM(upper, 0, p.torsoTwist, 0f, 1f, 0f)
+            Matrix.rotateM(upper, 0, p.torsoLean, 1f, 0f, 0f)
+
+            // Pear silhouette: wider rounded bottom belly tapering smoothly up to narrower rounded shoulders
+            drawMatrixSphere(upper, 0f, 0.24f, 0f, 0.56f * tw, 0.46f, 0.45f, shirtR, shirtG, shirtB)
+            drawMatrixCylinder(upper, 0f, 0.36f, 0f, 0.46f * tw, 0.34f, 0.38f, shirtR, shirtG, shirtB)
+            drawMatrixSphere(upper, 0f, 0.52f, 0f, 0.43f * tw, 0.36f, 0.35f, shirtR, shirtG, shirtB)
+
+            // Clean flat-cloth stripe, collar & optional vest/tie/backpack details
+            if (!isOutlinePass) {
+                // Horizontal shirt accent band & crisp collar rim
+                drawMatrixCylinder(upper, 0f, 0.24f, 0f, 0.568f * tw, 0.075f, 0.456f, trimR, trimG, trimB)
+                drawMatrixCylinder(upper, 0f, 0.65f, 0f, 0.22f * tw, 0.065f, 0.22f, trimR * 0.94f, trimG * 0.94f, trimB * 0.94f)
+            }
+            when (c.accessory) {
+                AccessoryType.TIE -> if (!isOutlinePass) {
+                    drawMatrixBox(upper, 0f, 0.40f, 0.21f, 0.085f, 0.34f, 0.04f, accR, accG, accB)
+                }
+                AccessoryType.BADGE -> if (!isOutlinePass) {
+                    drawMatrixSphere(upper, 0.14f * tw, 0.48f, 0.19f, 0.11f, 0.11f, 0.05f, accR, accG, accB, emissive = 0.28f)
+                }
+                AccessoryType.BACKPACK -> {
+                    drawMatrixSphere(upper, 0f, 0.36f, -0.25f, 0.42f * tw, 0.46f, 0.24f, accR, accG, accB)
+                }
+                else -> Unit
+            }
+
+            // 3. Thin Curved Noodle Arms + Crisp White Cartoon Mittens
+            val shoulderY = torsoH - 0.13f
+            val armH = 0.58f * limb
+            drawNoodleLimb(
+                parent = upper,
+                px = -0.23f * tw, py = shoulderY, pz = 0f,
+                pitchDeg = p.leftArmPitch, rollDeg = (p.leftArmRoll + 14f).coerceAtLeast(12f),
+                length = armH, thickness = 0.076f,
+                limbR = armR, limbG = armG, limbB = armB,
+                tipR = 1f, tipG = 1f, tipB = 1f,
+                isLeg = false, outlineOnly = isOutlinePass
+            )
+            drawNoodleLimb(
+                parent = upper,
+                px = 0.23f * tw, py = shoulderY, pz = 0f,
+                pitchDeg = p.rightArmPitch, rollDeg = (p.rightArmRoll - 14f).coerceAtMost(-12f),
+                length = armH, thickness = 0.076f,
+                limbR = armR, limbG = armG, limbB = armB,
+                tipR = 1f, tipG = 1f, tipB = 1f,
+                isLeg = false, outlineOnly = isOutlinePass
+            )
+            if (ec.heldItem != null) {
+                drawHeldPropAtHand(upper, 0.26f * tw, shoulderY, armH, p.rightArmPitch, (p.rightArmRoll - 14f).coerceAtMost(-12f), ec.heldItem, isOutlinePass)
+            }
+
+            // 4. Thin Stick Neck + Uniform Flat-White Deadpan Round Head (#FFFFFF)
+            val headM = upper.clone()
+            Matrix.translateM(headM, 0, 0f, torsoH + 0.03f, 0f)
+            Matrix.rotateM(headM, 0, p.headYaw, 0f, 1f, 0f)
+            Matrix.rotateM(headM, 0, p.headPitch, 1f, 0f, 0f)
+            Matrix.rotateM(headM, 0, p.headRoll, 0f, 0f, 1f)
+            Matrix.scaleM(headM, 0, hs, hs, hs)
+
+            // Stick neck
+            drawMatrixCylinder(headM, 0f, 0.03f, 0f, 0.078f, 0.14f, 0.078f, armR, armG, armB)
+            // Flat-white round deadpan head (slight RicksClips oval proportion, bright clean white emissive lift)
+            drawMatrixSphere(headM, 0f, 0.34f, 0f, 0.56f, 0.58f, 0.53f, 1.0f, 1.0f, 1.0f, emissive = 0.18f)
+
+            // 5. Simple Deadpan Face (NO nose, NO cheeks — heavy flat lids, expressive deadpan eyes & mouth)
+            if (!isOutlinePass) {
+                drawDeadpanFace(headM, ec.expression, ec.mouthOpen, inkFaceR, inkFaceG, inkFaceB)
+            }
+
+            // 6. Clean Stylized Hair / Hats fitted to the Round White Head
+            when (c.hairStyle) {
+                HairStyle.SHORT -> {
+                    drawMatrixSphere(headM, 0f, 0.55f, -0.04f, 0.54f, 0.24f, 0.50f, hairR, hairG, hairB)
+                }
+                HairStyle.SPIKY -> {
+                    drawMatrixSphere(headM, 0f, 0.56f, -0.02f, 0.52f, 0.22f, 0.48f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, -0.11f, 0.67f, 0.04f, 0.11f, 0.14f, 0.11f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.02f, 0.70f, 0.08f, 0.12f, 0.17f, 0.12f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.13f, 0.66f, 0.03f, 0.11f, 0.13f, 0.11f, hairR, hairG, hairB)
+                }
+                HairStyle.LONG -> {
+                    drawMatrixSphere(headM, 0f, 0.54f, -0.04f, 0.56f, 0.28f, 0.52f, hairR, hairG, hairB)
+                    drawMatrixSphere(headM, 0f, 0.28f, -0.22f, 0.52f, 0.54f, 0.22f, hairR, hairG, hairB)
+                }
+                HairStyle.BOB -> {
+                    drawMatrixSphere(headM, 0f, 0.54f, -0.03f, 0.56f, 0.28f, 0.52f, hairR, hairG, hairB)
+                    drawMatrixSphere(headM, -0.24f, 0.36f, -0.04f, 0.14f, 0.34f, 0.32f, hairR, hairG, hairB)
+                    drawMatrixSphere(headM, 0.24f, 0.36f, -0.04f, 0.14f, 0.34f, 0.32f, hairR, hairG, hairB)
+                }
+                HairStyle.CAP -> {
+                    drawMatrixSphere(headM, 0f, 0.56f, 0f, 0.57f, 0.26f, 0.55f, accR, accG, accB)
+                    drawMatrixCylinder(headM, 0f, 0.50f, 0.24f, 0.44f, 0.055f, 0.30f, accR * 0.88f, accG * 0.88f, accB * 0.88f)
+                }
+                HairStyle.HELMET -> {
+                    drawMatrixSphere(headM, 0f, 0.57f, 0f, 0.59f, 0.28f, 0.57f, 0.16f, 0.27f, 0.49f)
+                    drawMatrixCylinder(headM, 0f, 0.50f, 0.23f, 0.46f, 0.055f, 0.26f, 0.09f, 0.12f, 0.18f)
+                    if (!isOutlinePass) {
+                        drawMatrixSphere(headM, 0f, 0.59f, 0.27f, 0.10f, 0.09f, 0.04f, 0.96f, 0.78f, 0.30f, emissive = 0.32f)
+                    }
+                }
+                HairStyle.BALD -> Unit
+            }
+
+            when (c.accessory) {
+                AccessoryType.GLASSES -> if (!isOutlinePass) {
+                    drawMatrixBox(headM, -0.105f, 0.355f, 0.275f, 0.135f, 0.095f, 0.022f, inkFaceR, inkFaceG, inkFaceB)
+                    drawMatrixBox(headM, 0.105f, 0.355f, 0.275f, 0.135f, 0.095f, 0.022f, inkFaceR, inkFaceG, inkFaceB)
+                    drawMatrixBox(headM, 0f, 0.365f, 0.275f, 0.075f, 0.024f, 0.022f, inkFaceR, inkFaceG, inkFaceB)
+                }
+                AccessoryType.SUNGLASSES -> if (!isOutlinePass) {
+                    drawMatrixBox(headM, -0.105f, 0.355f, 0.278f, 0.155f, 0.095f, 0.028f, 0.09f, 0.08f, 0.11f, emissive = 0.08f)
+                    drawMatrixBox(headM, 0.105f, 0.355f, 0.278f, 0.155f, 0.095f, 0.028f, 0.09f, 0.08f, 0.11f, emissive = 0.08f)
+                    drawMatrixBox(headM, 0f, 0.370f, 0.278f, 0.085f, 0.028f, 0.026f, accR, accG, accB)
+                }
+                AccessoryType.CROWN -> {
+                    drawMatrixCylinder(headM, 0f, 0.67f, 0f, 0.36f, 0.14f, 0.36f, 0.96f, 0.77f, 0.26f, emissive = 0.28f)
+                }
+                AccessoryType.HAT -> {
+                    drawMatrixCylinder(headM, 0f, 0.58f, 0f, 0.76f, 0.048f, 0.76f, accR * 0.74f, accG * 0.74f, accB * 0.74f)
+                    drawMatrixCylinder(headM, 0f, 0.68f, 0f, 0.44f, 0.20f, 0.44f, accR * 0.88f, accG * 0.88f, accB * 0.88f)
+                }
+                else -> Unit
+            }
+        }
+
+        if (drawOutlines) {
+            renderNoodlePass(isOutlinePass = true)
+            endOutlinePass()
+        }
+        renderNoodlePass(isOutlinePass = false)
+    }
+
+    /**
+     * Draws thin curved 2-segment noodle arm/leg with elbow/knee bend and white mitten (or rounded shoe).
+     */
+    private fun drawNoodleLimb(
+        parent: FloatArray,
+        px: Float, py: Float, pz: Float,
+        pitchDeg: Float, rollDeg: Float,
+        length: Float, thickness: Float,
+        limbR: Float, limbG: Float, limbB: Float,
+        tipR: Float, tipG: Float, tipB: Float,
+        isLeg: Boolean,
+        outlineOnly: Boolean
+    ) {
+        val m = parent.clone()
+        Matrix.translateM(m, 0, px, py, pz)
+        Matrix.rotateM(m, 0, pitchDeg, 1f, 0f, 0f)
+        Matrix.rotateM(m, 0, rollDeg, 0f, 0f, 1f)
+
+        val upperLen = length * 0.48f
+        val lowerLen = length * 0.44f
+        // Upper noodle segment
+        drawMatrixCylinder(m, 0f, -upperLen * 0.5f, 0f, thickness, upperLen, thickness, limbR, limbG, limbB)
+        // Smooth elbow / knee joint sphere so noodle bends without gaps
+        drawMatrixSphere(m, 0f, -upperLen, 0f, thickness * 1.08f, thickness * 1.08f, thickness * 1.08f, limbR, limbG, limbB)
+
+        // Subtle organic noodle curve at elbow (curves slightly forward) or knee (curves slightly back when swinging)
+        val lowerM = m.clone()
+        Matrix.translateM(lowerM, 0, 0f, -upperLen, 0f)
+        val bendPitch = if (isLeg) {
+            (abs(pitchDeg) * 0.32f + 6f).coerceIn(4f, 28f)
+        } else {
+            (-18f - abs(pitchDeg) * 0.16f).coerceIn(-34f, -12f)
+        }
+        Matrix.rotateM(lowerM, 0, bendPitch, 1f, 0f, 0f)
+        drawMatrixCylinder(lowerM, 0f, -lowerLen * 0.5f, 0f, thickness * 0.94f, lowerLen, thickness * 0.94f, limbR, limbG, limbB)
+
+        if (isLeg) {
+            // Compact rounded cartoon shoe
+            drawMatrixSphere(lowerM, 0f, -lowerLen - 0.04f, 0.055f, 0.145f, 0.105f, 0.215f, tipR, tipG, tipB)
+            if (!outlineOnly) {
+                drawMatrixCylinder(lowerM, 0f, -lowerLen - 0.082f, 0.055f, 0.148f, 0.028f, 0.218f, 0.95f, 0.95f, 0.97f)
+            }
+        } else {
+            // Iconic flat-white round cartoon mitten with subtle thumb nub!
+            drawMatrixSphere(lowerM, 0f, -lowerLen - 0.055f, 0f, 0.145f, 0.135f, 0.125f, tipR, tipG, tipB, emissive = 0.14f)
+            drawMatrixSphere(lowerM, if (px < 0f) 0.055f else -0.055f, -lowerLen - 0.03f, 0.04f, 0.062f, 0.058f, 0.058f, tipR, tipG, tipB, emissive = 0.14f)
+        }
+    }
+
+    /**
+     * Minimal RicksClips-style deadpan face: crisp dark-brown eyes under heavy flat lids,
+     * expression-driven brows/eyes, and clean deadpan frown or lip-synced open mouth (no nose/cheeks).
+     */
+    private fun drawDeadpanFace(
+        headM: FloatArray,
+        expression: FacialExpression,
+        mouthOpen: Float,
+        inkR: Float,
+        inkG: Float,
+        inkB: Float
+    ) {
+        val zFace = 0.258f
+        val eyeY = 0.355f
+        val eyeSpacing = 0.102f
+
+        when (expression) {
+            FacialExpression.SHOCKED -> {
+                // Wide shocked eyes with bold dark-brown ring + pinpoint pupils
+                for (ex in listOf(-eyeSpacing, eyeSpacing)) {
+                    drawMatrixSphere(headM, ex, eyeY, zFace, 0.115f, 0.125f, 0.025f, inkR, inkG, inkB)
+                    drawMatrixSphere(headM, ex, eyeY, zFace + 0.008f, 0.088f, 0.098f, 0.022f, 1f, 1f, 1f, emissive = 0.2f)
+                    drawMatrixSphere(headM, ex, eyeY, zFace + 0.016f, 0.036f, 0.038f, 0.018f, inkR, inkG, inkB)
+                }
+                // High raised shock brows
+                drawDeadpanBrow(headM, -eyeSpacing, eyeY + 0.095f, zFace + 0.008f, 10f, inkR, inkG, inkB)
+                drawDeadpanBrow(headM, eyeSpacing, eyeY + 0.095f, zFace + 0.008f, -10f, inkR, inkG, inkB)
+            }
+            FacialExpression.ANGRY -> {
+                for (ex in listOf(-eyeSpacing, eyeSpacing)) {
+                    drawMatrixSphere(headM, ex, eyeY - 0.006f, zFace, 0.062f, 0.074f, 0.024f, inkR, inkG, inkB)
+                }
+                // Sharp inward V-brows pressing down over eyes
+                drawDeadpanBrow(headM, -eyeSpacing, eyeY + 0.048f, zFace + 0.010f, -22f, inkR, inkG, inkB, thick = 0.030f)
+                drawDeadpanBrow(headM, eyeSpacing, eyeY + 0.048f, zFace + 0.010f, 22f, inkR, inkG, inkB, thick = 0.030f)
+            }
+            FacialExpression.CONFUSED -> {
+                // Asymmetric deadpan lids (one raised curious, one flat skeptical) + side-glancing dots
+                drawMatrixSphere(headM, -eyeSpacing + 0.014f, eyeY, zFace, 0.056f, 0.068f, 0.024f, inkR, inkG, inkB)
+                drawMatrixSphere(headM, eyeSpacing + 0.014f, eyeY, zFace, 0.056f, 0.068f, 0.024f, inkR, inkG, inkB)
+                drawDeadpanBrow(headM, -eyeSpacing, eyeY + 0.042f, zFace + 0.010f, 0f, inkR, inkG, inkB, thick = 0.026f)
+                drawDeadpanBrow(headM, eyeSpacing, eyeY + 0.074f, zFace + 0.010f, -14f, inkR, inkG, inkB, thick = 0.026f)
+            }
+            FacialExpression.SAD -> {
+                for (ex in listOf(-eyeSpacing, eyeSpacing)) {
+                    drawMatrixSphere(headM, ex, eyeY - 0.010f, zFace, 0.056f, 0.064f, 0.024f, inkR, inkG, inkB)
+                }
+                drawDeadpanBrow(headM, -eyeSpacing, eyeY + 0.044f, zFace + 0.010f, 18f, inkR, inkG, inkB, thick = 0.026f)
+                drawDeadpanBrow(headM, eyeSpacing, eyeY + 0.044f, zFace + 0.010f, -18f, inkR, inkG, inkB, thick = 0.026f)
+            }
+            FacialExpression.HAPPY -> {
+                // Bright clean oval eyes with subtle upbeat brows
+                for (ex in listOf(-eyeSpacing, eyeSpacing)) {
+                    drawMatrixSphere(headM, ex, eyeY + 0.005f, zFace, 0.064f, 0.082f, 0.024f, inkR, inkG, inkB)
+                    drawMatrixSphere(headM, ex + 0.012f, eyeY + 0.020f, zFace + 0.012f, 0.020f, 0.020f, 0.010f, 1f, 1f, 1f, emissive = 0.4f)
+                }
+                drawDeadpanBrow(headM, -eyeSpacing, eyeY + 0.072f, zFace + 0.008f, 6f, inkR, inkG, inkB, thick = 0.022f)
+                drawDeadpanBrow(headM, eyeSpacing, eyeY + 0.072f, zFace + 0.008f, -6f, inkR, inkG, inkB, thick = 0.022f)
+            }
+            FacialExpression.NEUTRAL, FacialExpression.CONFIDENT -> {
+                // Iconic RicksClips deadpan look: vertical dot eyes tucked right under heavy flat eyelids
+                for (ex in listOf(-eyeSpacing, eyeSpacing)) {
+                    drawMatrixSphere(headM, ex, eyeY - 0.008f, zFace, 0.056f, 0.070f, 0.024f, inkR, inkG, inkB)
+                    // Heavy flat horizontal lid bar resting across upper third of eye
+                    drawMatrixBox(headM, ex, eyeY + 0.028f, zFace + 0.009f, 0.105f, 0.024f, 0.018f, inkR, inkG, inkB)
+                }
+            }
+        }
+
+        // Deadpan / Lip-Synced Mouth
+        val mouthY = 0.228f
+        val open = mouthOpen.coerceIn(0f, 1f)
+        when {
+            open > 0.08f -> {
+                // Clean animated oval cartoon mouth driven by audio RMS envelope
+                val mw = 0.095f + open * 0.055f
+                val mh = 0.036f + open * 0.095f
+                drawMatrixSphere(headM, 0f, mouthY, zFace, mw, mh, 0.024f, inkR, inkG, inkB)
+                if (open > 0.42f) {
+                    drawMatrixSphere(headM, 0f, mouthY - mh * 0.22f, zFace + 0.008f, mw * 0.62f, mh * 0.36f, 0.016f, 0.85f, 0.36f, 0.36f)
+                }
+            }
+            expression == FacialExpression.SHOCKED -> {
+                // Tall dark-brown shock "O" mouth
+                drawMatrixSphere(headM, 0f, mouthY, zFace, 0.082f, 0.105f, 0.024f, inkR, inkG, inkB)
+            }
+            expression == FacialExpression.HAPPY -> {
+                // Crisp upturned smile bar
+                drawMatrixBox(headM, 0f, mouthY - 0.006f, zFace, 0.115f, 0.022f, 0.018f, inkR, inkG, inkB)
+                drawDeadpanBrow(headM, -0.062f, mouthY + 0.006f, zFace, -34f, inkR, inkG, inkB, width = 0.042f, thick = 0.020f)
+                drawDeadpanBrow(headM, 0.062f, mouthY + 0.006f, zFace, 34f, inkR, inkG, inkB, width = 0.042f, thick = 0.020f)
+            }
+            expression == FacialExpression.ANGRY -> {
+                drawMatrixBox(headM, 0f, mouthY, zFace, 0.125f, 0.032f, 0.020f, inkR, inkG, inkB)
+            }
+            expression == FacialExpression.SAD -> {
+                drawMatrixBox(headM, 0f, mouthY + 0.004f, zFace, 0.088f, 0.020f, 0.018f, inkR, inkG, inkB)
+                drawDeadpanBrow(headM, -0.048f, mouthY - 0.008f, zFace, 32f, inkR, inkG, inkB, width = 0.036f, thick = 0.018f)
+                drawDeadpanBrow(headM, 0.048f, mouthY - 0.008f, zFace, -32f, inkR, inkG, inkB, width = 0.036f, thick = 0.018f)
+            }
+            else -> {
+                // Classic tiny deadpan flat/slightly-unimpressed mouth dash
+                drawMatrixBox(headM, if (expression == FacialExpression.CONFUSED) 0.018f else 0f, mouthY, zFace, 0.088f, 0.020f, 0.018f, inkR, inkG, inkB)
+            }
+        }
+    }
+
+    private fun drawDeadpanBrow(
+        headM: FloatArray,
+        x: Float, y: Float, z: Float,
+        tiltDeg: Float,
+        r: Float, g: Float, b: Float,
+        width: Float = 0.115f,
+        thick: Float = 0.024f
+    ) {
+        val m = headM.clone()
+        Matrix.translateM(m, 0, x, y, z)
+        Matrix.rotateM(m, 0, tiltDeg, 0f, 0f, 1f)
+        drawMatrixBox(m, 0f, 0f, 0f, width, thick, 0.018f, r, g, b)
+    }
+
+    /**
+     * Renders a crisp, camera-billboarded 3D comic reaction bubble ("!", "?", or "!!") floating above
+     * a character's head with elastic pop-in bounce and dark-brown ink border.
+     */
+    private fun drawReactionBubble(ec: EvaluatedCharacter, isNoodleRig: Boolean) {
+        if (outlinePassActive) endOutlinePass()
+        val bubble = ec.reactionBubble
+        if (bubble == ReactionBubbleType.NONE) return
+
+        val s = ec.profile.scale.coerceIn(0.65f, 1.55f)
+        val age = ec.reactionBubbleAgeSec.coerceAtLeast(0f)
+        // Snappy elastic pop-in over 0.22s, settling to 1.0 with subtle comic pulse
+        val popScale = if (age < 0.22f) {
+            val u = (age / 0.22f).coerceIn(0f, 1f)
+            val overshoot = sin(u * PI.toFloat()) * 0.26f
+            (u * (2f - u) + overshoot).coerceIn(0.15f, 1.24f)
+        } else {
+            1.0f + sin((age - 0.22f) * 5.2f) * 0.035f
+        }
+        val floatBob = sin(age * 4.0f) * 0.035f
+
+        val headClearanceY = when {
+            ec.rigType == RigType.VEHICLE -> 1.85f
+            ec.profile.species != CharacterSpecies.HUMAN -> 1.95f
+            isNoodleRig -> 2.38f
+            else -> 2.48f
+        }
+        val bx = ec.worldX
+        val by = ec.worldY + (headClearanceY + ec.pose.bobY + ec.pose.jumpArcY + floatBob) * s
+        val bz = ec.worldZ
+
+        // Billboard yaw toward camera so "!" / "?" always faces the viewer squarely
+        val camYawDeg = Math.toDegrees(atan2((currentCamEye.x - bx).toDouble(), (currentCamEye.z - bz).toDouble())).toFloat()
+        val bM = FloatArray(16)
+        Matrix.setIdentityM(bM, 0)
+        Matrix.translateM(bM, 0, bx, by, bz)
+        Matrix.rotateM(bM, 0, camYawDeg, 0f, 1f, 0f)
+        val bs = s * popScale
+        Matrix.scaleM(bM, 0, bs, bs, bs)
+
+        val inkR = 0.165f; val inkG = 0.086f; val inkB = 0.071f // #2A1612 dark brown ink border
+        val bubbleW = if (bubble == ReactionBubbleType.DOUBLE_EXCLAMATION) 0.62f else 0.48f
+
+        // Dark-brown comic outline backing + bright flat-white bubble pill + little pointer tail
+        drawMatrixSphere(bM, 0f, 0.08f, -0.012f, bubbleW + 0.075f, 0.50f, 0.14f, inkR, inkG, inkB, emissive = 0.05f)
+        drawMatrixSphere(bM, 0f, 0.08f, 0.0f, bubbleW, 0.43f, 0.13f, 1f, 1f, 1f, emissive = 0.34f)
+        // Downward speech pointer
+        drawMatrixSphere(bM, 0f, -0.17f, -0.008f, 0.13f, 0.15f, 0.09f, inkR, inkG, inkB)
+        drawMatrixSphere(bM, 0f, -0.15f, 0.004f, 0.09f, 0.11f, 0.08f, 1f, 1f, 1f, emissive = 0.34f)
+
+        // High-contrast symbol rendered proudly on the front of the bubble
+        val zSym = 0.075f
+        when (bubble) {
+            ReactionBubbleType.EXCLAMATION -> {
+                val r = 0.90f; val g = 0.18f; val b = 0.18f
+                drawMatrixBox(bM, 0f, 0.145f, zSym, 0.074f, 0.195f, 0.028f, r, g, b, emissive = 0.35f)
+                drawMatrixSphere(bM, 0f, -0.015f, zSym, 0.076f, 0.076f, 0.032f, r, g, b, emissive = 0.35f)
+            }
+            ReactionBubbleType.DOUBLE_EXCLAMATION -> {
+                val r = 0.92f; val g = 0.15f; val b = 0.18f
+                for (sx in listOf(-0.085f, 0.085f)) {
+                    drawMatrixBox(bM, sx, 0.145f, zSym, 0.068f, 0.195f, 0.028f, r, g, b, emissive = 0.38f)
+                    drawMatrixSphere(bM, sx, -0.015f, zSym, 0.070f, 0.070f, 0.032f, r, g, b, emissive = 0.38f)
+                }
+            }
+            ReactionBubbleType.QUESTION -> {
+                // Crisp cobalt-amber stylized "?" mark built from clean geometric strokes
+                val r = 0.14f; val g = 0.44f; val b = 0.92f
+                // Top curve bar
+                drawMatrixBox(bM, 0.005f, 0.215f, zSym, 0.155f, 0.052f, 0.028f, r, g, b, emissive = 0.32f)
+                // Left hook nub
+                drawMatrixBox(bM, -0.058f, 0.180f, zSym, 0.048f, 0.064f, 0.028f, r, g, b, emissive = 0.32f)
+                // Right vertical descent
+                drawMatrixBox(bM, 0.062f, 0.165f, zSym, 0.050f, 0.095f, 0.028f, r, g, b, emissive = 0.32f)
+                // Mid inward bend + lower stem
+                drawMatrixBox(bM, 0.022f, 0.118f, zSym, 0.090f, 0.046f, 0.028f, r, g, b, emissive = 0.32f)
+                drawMatrixBox(bM, 0f, 0.075f, zSym, 0.054f, 0.075f, 0.028f, r, g, b, emissive = 0.32f)
+                // Question dot
+                drawMatrixSphere(bM, 0f, -0.018f, zSym, 0.068f, 0.068f, 0.032f, r, g, b, emissive = 0.32f)
+            }
+            ReactionBubbleType.NONE -> Unit
+        }
     }
 
     /**
@@ -1279,7 +1816,7 @@ class StudioGLRenderer(
         GLES20.glEnable(GLES20.GL_CULL_FACE)
         GLES20.glCullFace(GLES20.GL_FRONT)
         GLES20.glUseProgram(outlineProgram)
-        bindCubeVertexAttribs(outAPos, outANormal)
+        bindMeshVertexAttribs(MeshShape.CUBE, outAPos, outANormal)
         GLES20.glUniform3f(outUColor, outlineR, outlineG, outlineB)
         GLES20.glUniform1f(outUWidth, currentOutlineWidth)
     }
@@ -1288,7 +1825,7 @@ class StudioGLRenderer(
         outlinePassActive = false
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         GLES20.glUseProgram(boxProgram)
-        bindCubeVertexAttribs(aPos, aNormal)
+        bindMeshVertexAttribs(MeshShape.CUBE, aPos, aNormal)
     }
 
     private fun drawEyebrow(headM: FloatArray, x: Float, y: Float, tiltDeg: Float, r: Float, g: Float, b: Float) {
@@ -1419,22 +1956,75 @@ class StudioGLRenderer(
         submitBoxDraw(normalMatrix, r, g, b, emissive, 1f)
     }
 
+    private fun drawMatrixSphere(
+        parent: FloatArray,
+        cx: Float, cy: Float, cz: Float,
+        sx: Float, sy: Float, sz: Float,
+        r: Float, g: Float, b: Float,
+        emissive: Float = 0f,
+        alpha: Float = 1f
+    ) {
+        System.arraycopy(parent, 0, normalMatrix, 0, 16)
+        Matrix.translateM(normalMatrix, 0, cx, cy, cz)
+        Matrix.scaleM(normalMatrix, 0, sx, sy, sz)
+        submitMeshDraw(MeshShape.SPHERE, normalMatrix, r, g, b, emissive, alpha)
+    }
+
+    private fun drawMatrixCylinder(
+        parent: FloatArray,
+        cx: Float, cy: Float, cz: Float,
+        sx: Float, sy: Float, sz: Float,
+        r: Float, g: Float, b: Float,
+        emissive: Float = 0f,
+        alpha: Float = 1f
+    ) {
+        System.arraycopy(parent, 0, normalMatrix, 0, 16)
+        Matrix.translateM(normalMatrix, 0, cx, cy, cz)
+        Matrix.scaleM(normalMatrix, 0, sx, sy, sz)
+        submitMeshDraw(MeshShape.CYLINDER, normalMatrix, r, g, b, emissive, alpha)
+    }
+
     private fun submitBoxDraw(m: FloatArray, r: Float, g: Float, b: Float, emissive: Float, alpha: Float) {
+        submitMeshDraw(MeshShape.CUBE, m, r, g, b, emissive, alpha)
+    }
+
+    private fun submitMeshDraw(shape: MeshShape, m: FloatArray, r: Float, g: Float, b: Float, emissive: Float, alpha: Float) {
+        val posHandle = if (outlinePassActive) outAPos else aPos
+        val normHandle = if (outlinePassActive) outANormal else aNormal
+        if (activeMeshShape != shape) {
+            bindMeshVertexAttribs(shape, posHandle, normHandle)
+        }
+        val vertCount = when (shape) {
+            MeshShape.CUBE -> 36
+            MeshShape.SPHERE -> sphereVertexCount
+            MeshShape.CYLINDER -> cylinderVertexCount
+        }
+        if (vertCount <= 0) return
+
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, m, 0)
         if (outlinePassActive) {
             GLES20.glUniformMatrix4fv(outUMvp, 1, false, mvpMatrix, 0)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertCount)
         } else {
             GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
             GLES20.glUniformMatrix4fv(uModel, 1, false, m, 0)
             GLES20.glUniform4f(uColor, r, g, b, alpha)
             GLES20.glUniform1f(uEmissive, emissive)
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 36)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vertCount)
         }
     }
 
     private fun bindCubeVertexAttribs(posHandle: Int, normHandle: Int) {
-        val buf = cubeBuffer ?: return
+        bindMeshVertexAttribs(MeshShape.CUBE, posHandle, normHandle)
+    }
+
+    private fun bindMeshVertexAttribs(shape: MeshShape, posHandle: Int, normHandle: Int) {
+        val buf = when (shape) {
+            MeshShape.CUBE -> cubeBuffer
+            MeshShape.SPHERE -> sphereBuffer
+            MeshShape.CYLINDER -> cylinderBuffer
+        } ?: return
+        activeMeshShape = shape
         val stride = 6 * 4
         buf.position(0)
         GLES20.glEnableVertexAttribArray(posHandle)
@@ -1595,7 +2185,7 @@ class StudioGLRenderer(
 
                 // Cartoon rim & crisp specular highlight
                 float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
-                float rimBoost = (uStyleMode > 1.5) ? step(0.55, rim) * 0.20 : rim * 0.14;
+                float rimBoost = (uStyleMode > 2.5) ? (step(0.68, rim) * 0.06) : ((uStyleMode > 1.5) ? step(0.55, rim) * 0.20 : rim * 0.14);
                 vec3 h = normalize(l + v);
                 float spec = step(0.86, max(dot(n, h), 0.0)) * uSpecularBoost;
 
@@ -1604,9 +2194,18 @@ class StudioGLRenderer(
                     diff = mix(diff, 0.78, 0.38);
                 }
 
-                vec3 lit = uColor.rgb * grad * (ambientLight + uLightColor * diff)
-                         + uColor.rgb * uEmissive
-                         + uLightColor * (rimBoost + spec);
+                // Style D (3.0): Noodle-Rig Shorts — clean matte 2-step soft cel shadow, zero plastic gloss
+                vec3 lit;
+                if (uStyleMode > 2.5) {
+                    float cel2 = smoothstep(0.16, 0.30, ndl);
+                    vec3 coolShade = vec3(0.82, 0.84, 0.91);
+                    vec3 noodleLight = mix(coolShade, vec3(1.02, 1.01, 0.99), cel2);
+                    lit = uColor.rgb * noodleLight + uColor.rgb * uEmissive + uLightColor * rimBoost;
+                } else {
+                    lit = uColor.rgb * grad * (ambientLight + uLightColor * diff)
+                        + uColor.rgb * uEmissive
+                        + uLightColor * (rimBoost + spec);
+                }
 
                 float dist = length(uCameraPos - vWorldPos);
                 float fog = clamp(1.0 - exp(-dist * uFogDensity), 0.0, 0.70);
@@ -1715,5 +2314,65 @@ class StudioGLRenderer(
              0.5f, -0.5f,  0.5f,  0f, -1f,  0f,
             -0.5f, -0.5f,  0.5f,  0f, -1f,  0f
         )
+
+        const val NOODLE_DARK_BROWN_INK_HEX = "#2A1612"
+
+        private fun buildUnitSphereVertices(slices: Int, stacks: Int): FloatArray {
+            val out = ArrayList<Float>(slices * stacks * 6 * 6)
+            fun emit(nx: Float, ny: Float, nz: Float) {
+                out.add(nx * 0.5f); out.add(ny * 0.5f); out.add(nz * 0.5f)
+                out.add(nx); out.add(ny); out.add(nz)
+            }
+            for (i in 0 until stacks) {
+                val phi0 = (-PI / 2.0 + PI * i / stacks).toFloat()
+                val phi1 = (-PI / 2.0 + PI * (i + 1) / stacks).toFloat()
+                val c0 = cos(phi0); val s0 = sin(phi0)
+                val c1 = cos(phi1); val s1 = sin(phi1)
+                for (j in 0 until slices) {
+                    val t0 = (2.0 * PI * j / slices).toFloat()
+                    val t1 = (2.0 * PI * (j + 1) / slices).toFloat()
+                    val x00 = c0 * cos(t0); val y00 = s0; val z00 = c0 * sin(t0)
+                    val x10 = c0 * cos(t1); val y10 = s0; val z10 = c0 * sin(t1)
+                    val x01 = c1 * cos(t0); val y01 = s1; val z01 = c1 * sin(t0)
+                    val x11 = c1 * cos(t1); val y11 = s1; val z11 = c1 * sin(t1)
+                    // Counter-clockwise outward winding
+                    emit(x00, y00, z00); emit(x01, y01, z01); emit(x11, y11, z11)
+                    emit(x00, y00, z00); emit(x11, y11, z11); emit(x10, y10, z10)
+                }
+            }
+            return out.toFloatArray()
+        }
+
+        private fun buildUnitCylinderVertices(sides: Int): FloatArray {
+            val out = ArrayList<Float>(sides * 12 * 6)
+            fun emit(px: Float, py: Float, pz: Float, nx: Float, ny: Float, nz: Float) {
+                out.add(px); out.add(py); out.add(pz)
+                out.add(nx); out.add(ny); out.add(nz)
+            }
+            for (i in 0 until sides) {
+                val a0 = (2.0 * PI * i / sides).toFloat()
+                val a1 = (2.0 * PI * (i + 1) / sides).toFloat()
+                val c0 = cos(a0); val s0 = sin(a0)
+                val c1 = cos(a1); val s1 = sin(a1)
+                val x0 = c0 * 0.5f; val z0 = s0 * 0.5f
+                val x1 = c1 * 0.5f; val z1 = s1 * 0.5f
+                // Side quad (CCW outward)
+                emit(x0, -0.5f, z0, c0, 0f, s0)
+                emit(x0,  0.5f, z0, c0, 0f, s0)
+                emit(x1,  0.5f, z1, c1, 0f, s1)
+                emit(x0, -0.5f, z0, c0, 0f, s0)
+                emit(x1,  0.5f, z1, c1, 0f, s1)
+                emit(x1, -0.5f, z1, c1, 0f, s1)
+                // Top cap (+Y)
+                emit(0f, 0.5f, 0f, 0f, 1f, 0f)
+                emit(x1, 0.5f, z1, 0f, 1f, 0f)
+                emit(x0, 0.5f, z0, 0f, 1f, 0f)
+                // Bottom cap (-Y)
+                emit(0f, -0.5f, 0f, 0f, -1f, 0f)
+                emit(x0, -0.5f, z0, 0f, -1f, 0f)
+                emit(x1, -0.5f, z1, 0f, -1f, 0f)
+            }
+            return out.toFloatArray()
+        }
     }
 }

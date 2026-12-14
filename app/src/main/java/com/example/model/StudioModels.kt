@@ -19,6 +19,11 @@ enum class AnimationStyle(val displayName: String, val shortLabel: String, val s
         "Cel-Shaded Toon 3D",
         "Cel Toon",
         "Stepped cartoon color bands, crisp highlights & bold dark ink outlines"
+    ),
+    NOODLE_RIG(
+        "Noodle-Rig Shorts",
+        "Noodle-Rig",
+        "Flat-white deadpan heads, dark-brown outlines, pear bodies, noodle limbs & reaction bubbles"
     )
 }
 
@@ -376,6 +381,30 @@ enum class FacialExpression(val displayName: String) {
     }
 }
 
+enum class ReactionBubbleType(
+    val displayName: String,
+    val symbol: String,
+    val scriptAliases: List<String> = emptyList()
+) {
+    NONE("None", "", listOf("none", "off", "clear")),
+    EXCLAMATION("Alert (!)", "!", listOf("!", "exclamation", "alert", "shock", "bang", "surprised")),
+    QUESTION("Confused (?)", "?", listOf("?", "question", "confused", "huh", "what", "thinking")),
+    DOUBLE_EXCLAMATION("Panic (!!)", "!!", listOf("!!", "double exclamation", "double_exclamation", "panic", "omg"));
+
+    companion object {
+        fun fromScriptName(raw: String?): ReactionBubbleType? {
+            if (raw.isNullOrBlank()) return null
+            val n = raw.trim().lowercase().replace("_", " ").replace("-", " ")
+            return entries.firstOrNull { b ->
+                b.symbol == n ||
+                    b.displayName.lowercase() == n ||
+                    b.name.lowercase().replace("_", " ") == n ||
+                    b.scriptAliases.any { it.replace("_", " ") == n }
+            }
+        }
+    }
+}
+
 enum class HairStyle(val displayName: String) {
     SHORT("Short"),
     SPIKY("Spiky"),
@@ -450,6 +479,7 @@ data class CharacterProfile(
     val defaultAnimation: AnimationState = AnimationState.IDLE,
     val animationSpeed: Float = 1f,
     val expression: FacialExpression = FacialExpression.NEUTRAL,
+    val reactionBubble: ReactionBubbleType = ReactionBubbleType.NONE,
     val voiceProfile: CharacterVoiceProfile = CharacterVoiceProfile(),
     val visible: Boolean = true
 ) {
@@ -466,7 +496,7 @@ data class CharacterProfile(
 enum class CameraPreset(val displayName: String, val scriptAliases: List<String>) {
     WIDE("Wide Establishing", listOf("wide", "wide shot", "ws", "wide establishing", "wide establishing shot", "two-shot", "two shot", "2-shot")),
     CLOSE_UP("Close-Up", listOf("close-up", "close up", "closeup", "cu")),
-    DRAMATIC_LOW_ANGLE("Dramatic Low Angle", listOf("low angle", "dramatic low angle", "hero angle")),
+    DRAMATIC_LOW_ANGLE("Dramatic Low Angle", listOf("low angle", "dramatic low angle", "hero angle", "low angle push-in", "low-angle push-in", "low push in")),
     HIGH_ANGLE("High Angle", listOf("high angle", "top angle", "bird eye")),
     CHARACTER_FOLLOW("Character Follow", listOf("character follow", "follow character")),
     MEDIUM("Medium", listOf("medium", "medium shot", "ms")),
@@ -476,7 +506,11 @@ enum class CameraPreset(val displayName: String, val scriptAliases: List<String>
     OVER_THE_SHOULDER("Over-the-Shoulder", listOf("over-the-shoulder", "over the shoulder", "ots")),
     POV("Point of View", listOf("point of view", "pov")),
     TRACKING_SHOT("Tracking Shot", listOf("tracking", "tracking shot", "follow")),
-    ESTABLISHING_SHOT("Establishing Shot", listOf("establishing", "establishing shot"));
+    ESTABLISHING_SHOT("Establishing Shot", listOf("establishing", "establishing shot")),
+    WHIP_PAN("Whip Pan", listOf("whip pan", "whip_pan", "whip", "swish pan", "snap pan")),
+    DOLLY_ZOOM("Dolly Zoom", listOf("dolly zoom", "dolly_zoom", "vertigo", "vertigo effect", "zolly", "hitchcock")),
+    CRANE_DOWN("Crane Down", listOf("crane down", "crane_down", "crane", "crane establish", "jib down")),
+    DUTCH_TILT("Dutch Tilt", listOf("dutch tilt", "dutch_tilt", "dutch", "canted", "tilted"));
 
     companion object {
         fun fromScriptName(raw: String): CameraPreset? {
@@ -505,7 +539,11 @@ enum class CameraMovement(val displayName: String, val scriptAliases: List<Strin
     TILT_UP("Tilt Up", listOf("tilt up")),
     TILT_DOWN("Tilt Down", listOf("tilt down")),
     DOLLY_IN("Dolly In", listOf("dolly in")),
-    DOLLY_OUT("Dolly Out", listOf("dolly out"));
+    DOLLY_OUT("Dolly Out", listOf("dolly out")),
+    WHIP_PAN("Whip Pan", listOf("whip pan", "whip_pan", "whip", "swish pan", "snap pan")),
+    DOLLY_ZOOM("Dolly Zoom", listOf("dolly zoom", "dolly_zoom", "vertigo", "vertigo effect", "zolly")),
+    CRANE_DOWN("Crane Down", listOf("crane down", "crane_down", "crane", "jib down")),
+    DUTCH_TILT("Dutch Tilt", listOf("dutch tilt", "dutch_tilt", "dutch", "canted"));
 
     companion object {
         fun fromScriptName(raw: String): CameraMovement? {
@@ -595,6 +633,7 @@ data class TimelineEvent(
     val audioFileName: String? = null,
     val subtitleText: String? = null,
     val vfxType: VfxType? = null,
+    val reactionBubble: ReactionBubbleType? = null,
     val sfxPreset: String? = null,
     val transitionType: TransitionType? = null,
     val heldItem: String? = null,

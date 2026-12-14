@@ -11,7 +11,9 @@ import com.example.model.EnvironmentPreset
 import com.example.model.FacialExpression
 import com.example.model.LightingConfig
 import com.example.model.LightingPreset
+import com.example.model.AnimationStyle
 import com.example.model.PreviewQuality
+import com.example.model.ReactionBubbleType
 import com.example.model.RigType
 import com.example.model.SceneColorPalette
 import com.example.model.SceneProp
@@ -28,6 +30,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
+import kotlin.math.tan
 
 data class Vec3(val x: Float, val y: Float, val z: Float) {
     operator fun plus(o: Vec3) = Vec3(x + o.x, y + o.y, z + o.z)
@@ -101,14 +104,17 @@ data class EvaluatedCharacter(
     val isWalking: Boolean = false,
     val isRunning: Boolean = false,
     val rigType: RigType = profile.resolvedRigType,
-    val heldItem: String? = null
+    val heldItem: String? = null,
+    val reactionBubble: ReactionBubbleType = ReactionBubbleType.NONE,
+    val reactionBubbleAgeSec: Float = 0.5f
 )
 
 data class EvaluatedCamera(
     val eye: Vec3,
     val lookAt: Vec3,
     val fov: Float,
-    val label: String
+    val label: String,
+    val rollDeg: Float = 0f
 )
 
 data class EvaluatedSceneFrame(
@@ -665,6 +671,43 @@ object SceneEvaluator {
             else -> targetPose
         }
 
+        // Resolve floating reaction bubble ("!" / "?" / "!!") from explicit VFX/character events,
+        // manual profile selection, or automatic Shorts cues in Noodle-Rig style.
+        val explicitReactionEv = project.timelineEvents.lastOrNull {
+            it.trackType == TrackType.VFX &&
+                it.reactionBubble != null &&
+                timeSec >= it.startTimeSec &&
+                timeSec <= it.endTimeSec &&
+                (it.characterName.equals(char.name, ignoreCase = true) ||
+                    (it.characterName == null && activeDialogue?.characterName.equals(char.name, ignoreCase = true)))
+        }
+        val (resolvedBubble, bubbleAge) = when {
+            explicitReactionEv?.reactionBubble != null -> {
+                explicitReactionEv.reactionBubble to (timeSec - explicitReactionEv.startTimeSec).coerceAtLeast(0f)
+            }
+            kin.activeEvent?.reactionBubble != null -> {
+                kin.activeEvent.reactionBubble to (timeSec - kin.activeEvent.startTimeSec).coerceAtLeast(0f)
+            }
+            char.reactionBubble != ReactionBubbleType.NONE -> {
+                char.reactionBubble to (timeSec.coerceAtLeast(0f))
+            }
+            project.styleConfig.animationStyle == AnimationStyle.NOODLE_RIG -> {
+                val autoBubble = when {
+                    finalAnim == AnimationState.SHOCKED || kin.activeExpr == FacialExpression.SHOCKED ->
+                        ReactionBubbleType.EXCLAMATION
+                    finalAnim == AnimationState.ANGRY || kin.activeExpr == FacialExpression.ANGRY ->
+                        ReactionBubbleType.DOUBLE_EXCLAMATION
+                    finalAnim == AnimationState.CONFUSED || finalAnim == AnimationState.THINKING ||
+                        kin.activeExpr == FacialExpression.CONFUSED ->
+                        ReactionBubbleType.QUESTION
+                    else -> ReactionBubbleType.NONE
+                }
+                val age = kin.activeEvent?.let { (timeSec - it.startTimeSec).coerceAtLeast(0f) } ?: 0.5f
+                autoBubble to age
+            }
+            else -> ReactionBubbleType.NONE to 0f
+        }
+
         return EvaluatedCharacter(
             profile = char,
             worldX = kin.worldX,
@@ -682,7 +725,9 @@ object SceneEvaluator {
             isWalking = kin.isWalking,
             isRunning = kin.isRunning,
             rigType = rigType,
-            heldItem = kin.heldItem
+            heldItem = kin.heldItem,
+            reactionBubble = resolvedBubble,
+            reactionBubbleAgeSec = bubbleAge
         )
     }
 
@@ -1411,13 +1456,17 @@ object SceneEvaluator {
 
         val activeIdx = camEvents.indexOfLast { it.startTimeSec <= timeSec }.coerceAtLeast(0)
         val activeEv = camEvents[activeIdx]
-        val localProgress = ((timeSec - activeEv.startTimeSec) / activeEv.durationSec.coerceAtLeast(0.2f)).coerceIn(0f, 1f)
+        val elapsedInEvent = (timeSec - activeEv.startTimeSec).coerceAtLeast(0f)
+        val localProgress = (elapsedInEvent / activeEv.durationSec.coerceAtLeast(0.2f)).coerceIn(0f, 1f)
+        val isWhipShot = activeEv.cameraPreset == CameraPreset.WHIP_PAN || activeEv.cameraMovement == CameraMovement.WHIP_PAN
 
         val currentCam = resolvePresetCamera(
             preset = activeEv.cameraPreset ?: CameraPreset.WIDE,
             movement = activeEv.cameraMovement ?: CameraMovement.STATIC,
             targetName = activeEv.cameraTarget,
             progress = localProgress,
+            elapsedSec = elapsedInEvent,
+            hasPreviousShot = activeIdx > 0,
             chars = chars,
             baseFov = activeEv.cameraFov ?: fallbackConfig.fov,
             speed = activeEv.cameraSpeed,
@@ -1425,27 +1474,37 @@ object SceneEvaluator {
             rotationDeg = activeEv.cameraRotationDeg
         )
 
-        val elapsedInEvent = timeSec - activeEv.startTimeSec
-        if (activeIdx > 0 && elapsedInEvent in 0f..0.55f) {
-            val prevEv = camEvents[activeIdx - 1]
-            val prevCam = resolvePresetCamera(
-                preset = prevEv.cameraPreset ?: CameraPreset.WIDE,
-                movement = prevEv.cameraMovement ?: CameraMovement.STATIC,
-                targetName = prevEv.cameraTarget,
-                progress = 1f,
-                chars = chars,
-                baseFov = prevEv.cameraFov ?: fallbackConfig.fov,
-                speed = prevEv.cameraSpeed,
-                zoom = prevEv.cameraZoom,
-                rotationDeg = prevEv.cameraRotationDeg
-            )
-            val blend = smoothStep((elapsedInEvent / 0.55f).coerceIn(0f, 1f))
-            return EvaluatedCamera(
-                eye = lerpVec3(prevCam.eye, currentCam.eye, blend),
-                lookAt = lerpVec3(prevCam.lookAt, currentCam.lookAt, blend),
-                fov = lerp(prevCam.fov, currentCam.fov, blend),
-                label = currentCam.label
-            )
+        if (activeIdx > 0) {
+            val transitionDur = if (isWhipShot) 0.28f else 0.55f
+            if (elapsedInEvent in 0f..transitionDur) {
+                val prevEv = camEvents[activeIdx - 1]
+                val prevCam = resolvePresetCamera(
+                    preset = prevEv.cameraPreset ?: CameraPreset.WIDE,
+                    movement = prevEv.cameraMovement ?: CameraMovement.STATIC,
+                    targetName = prevEv.cameraTarget,
+                    progress = 1f,
+                    elapsedSec = prevEv.durationSec,
+                    hasPreviousShot = activeIdx > 1,
+                    chars = chars,
+                    baseFov = prevEv.cameraFov ?: fallbackConfig.fov,
+                    speed = prevEv.cameraSpeed,
+                    zoom = prevEv.cameraZoom,
+                    rotationDeg = prevEv.cameraRotationDeg
+                )
+                val u = (elapsedInEvent / transitionDur).coerceIn(0f, 1f)
+                val blend = if (isWhipShot) cubicEaseInOut(u) else smoothStep(u)
+                val whipRoll = if (isWhipShot) {
+                    val dirSign = if (currentCam.lookAt.x >= prevCam.lookAt.x) 1f else -1f
+                    sin(u * PI.toFloat()) * 8.5f * dirSign
+                } else 0f
+                return EvaluatedCamera(
+                    eye = lerpVec3(prevCam.eye, currentCam.eye, blend),
+                    lookAt = lerpVec3(prevCam.lookAt, currentCam.lookAt, blend),
+                    fov = lerp(prevCam.fov, currentCam.fov, blend),
+                    label = currentCam.label,
+                    rollDeg = lerp(prevCam.rollDeg, currentCam.rollDeg, blend) + whipRoll
+                )
+            }
         }
         return currentCam
     }
@@ -1467,7 +1526,8 @@ object SceneEvaluator {
             focus.y + sin(pitchRad) * dist,
             focus.z + cos(yawRad) * cos(pitchRad) * dist
         )
-        return EvaluatedCamera(eye, focus, config.fov, "${config.preset.displayName} (Orbit)")
+        val manualRoll = if (config.preset == CameraPreset.DUTCH_TILT || config.movement == CameraMovement.DUTCH_TILT) 13f else 0f
+        return EvaluatedCamera(eye, focus, config.fov, "${config.preset.displayName} (Orbit)", rollDeg = manualRoll)
     }
 
     private fun resolvePresetCamera(
@@ -1475,6 +1535,8 @@ object SceneEvaluator {
         movement: CameraMovement,
         targetName: String?,
         progress: Float,
+        elapsedSec: Float = progress * 2.5f,
+        hasPreviousShot: Boolean = false,
         chars: List<EvaluatedCharacter>,
         baseFov: Float,
         speed: Float = 1.0f,
@@ -1488,6 +1550,7 @@ object SceneEvaluator {
         val cx = targetChar?.worldX ?: 0f
         val cy = targetChar?.worldY ?: 0f
         val cz = targetChar?.worldZ ?: 0f
+        var rollDeg = 0f
 
         var (eye, look, fov) = when (preset) {
             CameraPreset.EXTREME_WIDE -> Triple(Vec3(0f, 4.8f, 13.5f), Vec3(0f, 1.6f, 0f), 54f)
@@ -1503,6 +1566,13 @@ object SceneEvaluator {
             CameraPreset.OVER_THE_SHOULDER -> Triple(Vec3(cx - 1.3f, cy + 1.9f, cz + 2.8f), Vec3(-cx * 0.6f, cy + 1.55f, cz), 42f)
             CameraPreset.POV -> Triple(Vec3(cx, cy + 1.75f, cz + 0.4f), Vec3(-cx, cy + 1.55f, cz - 3.5f), 56f)
             CameraPreset.TRACKING_SHOT -> Triple(Vec3(cx - 1.8f + progress * 1.4f, cy + 2.1f, cz + 5.2f), Vec3(cx, cy + 1.4f, cz), 46f)
+            CameraPreset.WHIP_PAN -> Triple(Vec3(cx + 0.28f, cy + 1.74f, cz + 2.85f), Vec3(cx, cy + 1.58f, cz), 38f)
+            CameraPreset.DOLLY_ZOOM -> Triple(Vec3(cx + 0.16f, cy + 1.72f, cz + 2.55f), Vec3(cx, cy + 1.60f, cz), 56f)
+            CameraPreset.CRANE_DOWN -> Triple(Vec3(cx - 1.2f, cy + 6.2f, cz + 9.8f), Vec3(cx, cy + 1.55f, cz), 54f)
+            CameraPreset.DUTCH_TILT -> {
+                rollDeg = 13.0f
+                Triple(Vec3(cx + 0.38f, cy + 1.52f, cz + 2.85f), Vec3(cx, cy + 1.58f, cz), 39f)
+            }
         }
 
         // Apply base FOV adjustment, zoom, and yaw rotation offset
@@ -1518,7 +1588,16 @@ object SceneEvaluator {
         }
 
         val p = smoothStep((progress * speed.coerceIn(0.3f, 2.5f)).coerceIn(0f, 1f))
-        when (movement) {
+        val effectiveMove = when {
+            movement != CameraMovement.STATIC -> movement
+            preset == CameraPreset.CRANE_DOWN -> CameraMovement.CRANE_DOWN
+            preset == CameraPreset.DOLLY_ZOOM -> CameraMovement.DOLLY_ZOOM
+            preset == CameraPreset.WHIP_PAN -> CameraMovement.WHIP_PAN
+            preset == CameraPreset.DUTCH_TILT -> CameraMovement.DUTCH_TILT
+            else -> movement
+        }
+
+        when (effectiveMove) {
             CameraMovement.ZOOM_IN -> fov = lerp(fov, (fov - 10f).coerceAtLeast(22f), p)
             CameraMovement.ZOOM_OUT -> fov = lerp(fov, (fov + 10f).coerceAtMost(68f), p)
             CameraMovement.SLOW_PUSH_IN, CameraMovement.DOLLY_IN -> eye = lerpVec3(eye, look + (eye - look) * 0.68f, p)
@@ -1544,12 +1623,58 @@ object SceneEvaluator {
                 val rz = rel.x * sin(angle) + rel.z * cos(angle)
                 eye = Vec3(look.x + rx, eye.y, look.z + rz)
             }
+            CameraMovement.WHIP_PAN -> {
+                // Fast 0.28s whip-snap with roll impulse when standalone, plus subtle living settle drift after lock
+                if (!hasPreviousShot) {
+                    val whipU = (elapsedSec / 0.28f).coerceIn(0f, 1f)
+                    val easedWhip = cubicEaseInOut(whipU)
+                    val sweepStartOffset = if (cx >= 0f) -2.9f else 2.9f
+                    val remainingSweep = lerp(sweepStartOffset, 0f, easedWhip)
+                    look = look + Vec3(remainingSweep, 0f, 0f)
+                    eye = eye + Vec3(remainingSweep * 0.35f, 0f, 0f)
+                    rollDeg += sin(whipU * PI.toFloat()) * 8.5f * (if (cx >= 0f) 1f else -1f)
+                }
+                // Subtle micro push-in after whip settles so the frame stays alive
+                eye = lerpVec3(eye, look + (eye - look) * 0.92f, p)
+            }
+            CameraMovement.DOLLY_ZOOM -> {
+                // Classic Hitchcock Vertigo effect: narrow FOV while pulling camera back proportionally
+                // so target stays roughly constant height while background perspective warps dramatically.
+                val startFov = fov.coerceIn(48f, 62f)
+                val endFov = 25f
+                val curFov = lerp(startFov, endFov, p)
+                val tanStart = tan(Math.toRadians(startFov * 0.5)).toFloat().coerceAtLeast(0.15f)
+                val tanCur = tan(Math.toRadians(curFov * 0.5)).toFloat().coerceAtLeast(0.15f)
+                val distScale = (tanStart / tanCur).coerceIn(1.0f, 2.6f)
+                eye = look + (eye - look) * distScale
+                fov = curFov
+                rollDeg += lerp(0f, 3.8f, p)
+            }
+            CameraMovement.CRANE_DOWN -> {
+                // Sweeping vertical crane-down establishing arc from high wide overlook down to hero eye-level
+                val startEye = if (preset == CameraPreset.CRANE_DOWN) eye else Vec3(eye.x - 0.8f, maxOf(eye.y + 3.6f, cy + 5.8f), eye.z + 3.6f)
+                val endEye = Vec3(cx + 0.15f, cy + 1.85f, cz + 5.0f)
+                val endLook = Vec3(cx, cy + 1.48f, cz)
+                eye = lerpVec3(startEye, endEye, p)
+                look = lerpVec3(look, endLook, p)
+                fov = lerp(fov.coerceAtLeast(50f), 43f, p)
+            }
+            CameraMovement.DUTCH_TILT -> {
+                // Canted horizon (~13° roll) with slow dramatic push-in tension
+                rollDeg = if (abs(rollDeg) < 0.5f) lerp(6f, 13.5f, p) else lerp(rollDeg * 0.78f, rollDeg * 1.08f, p)
+                eye = lerpVec3(eye, look + (eye - look) * 0.86f, p)
+            }
             CameraMovement.FOLLOW_CHARACTER, CameraMovement.STATIC -> Unit
         }
 
-        val moveSuffix = if (movement != CameraMovement.STATIC) " · ${movement.displayName}" else ""
+        val moveSuffix = if (movement != CameraMovement.STATIC && movement.displayName != preset.displayName) " · ${movement.displayName}" else ""
         val label = if (targetName != null) "${preset.displayName} → $targetName$moveSuffix" else "${preset.displayName}$moveSuffix"
-        return EvaluatedCamera(eye, look, fov.coerceIn(22f, 70f), label)
+        return EvaluatedCamera(eye, look, fov.coerceIn(22f, 70f), label, rollDeg = rollDeg)
+    }
+
+    private fun cubicEaseInOut(x: Float): Float {
+        val t = x.coerceIn(0f, 1f)
+        return if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).let { it * it * it } / 2f
     }
 
     fun lightingPresetDefaults(preset: LightingPreset): LightingConfig {

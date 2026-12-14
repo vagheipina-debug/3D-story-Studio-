@@ -415,14 +415,21 @@ object ScriptAutoDirector {
         previousPreset: String
     ): Triple<String, String, Boolean> {
         if (isSceneOpening) {
-            return Triple("Wide Establishing Shot", "Slow Pan", false)
+            return Triple("Crane Down", "Crane Down", false)
         }
         if (beatIndex == totalBeats - 1) {
             return Triple("Wide Shot", "Slow Pull-Back", false)
         }
-        if (animation == AnimationState.SHOCKED || animation == AnimationState.ANGRY) {
-            return if (previousPreset != "Close-Up") {
-                Triple("Close-Up", "Quick Push-In", true)
+        if (animation == AnimationState.SHOCKED) {
+            return if (previousPreset != "Dolly Zoom") {
+                Triple("Dolly Zoom", "Dolly Zoom", true)
+            } else {
+                Triple("Dutch Tilt", "Slow Push-In", true)
+            }
+        }
+        if (animation == AnimationState.ANGRY) {
+            return if (previousPreset != "Dutch Tilt") {
+                Triple("Dutch Tilt", "Slow Push-In", true)
             } else {
                 Triple("Dramatic Low Angle", "Slow Push-In", true)
             }
@@ -432,10 +439,10 @@ object ScriptAutoDirector {
         }
         val cycle = listOf(
             Triple("Medium Shot", "Slow Push-In", true),
-            Triple("Close-Up", "Static", true),
+            Triple("Whip Pan", "Whip Pan", true),
             Triple("Over-the-Shoulder", "Slow Push-In", true),
-            Triple("Two-Shot", "Slow Pan", false),
-            Triple("Medium Shot", "Static", true)
+            Triple("Dramatic Low Angle", "Slow Push-In", true),
+            Triple("Close-Up", "Slow Push-In", true)
         )
         val picked = cycle[beatIndex % cycle.size]
         return if (picked.first == previousPreset) {

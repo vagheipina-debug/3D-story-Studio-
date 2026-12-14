@@ -147,14 +147,7 @@ class VideoExporter(
                 )
             }
 
-            onProgress(ExportProgress(0.02f, "Mixing multi-track audio…", 0, totalFrames))
-            val mixedPcm = audioEngine.mixTimelineToPcm(
-                project = project,
-                startTimeSec = 0f,
-                endTimeSec = durationSec,
-                includeMusic = settings.includeMusic,
-                musicVolumeMultiplier = settings.musicVolume
-            )
+            onProgress(ExportProgress(0.02f, "Preparing video & audio encoders…", 0, totalFrames))
 
             // Configure Video Encoder (try H.264 first, automatically fall back to H.265/HEVC for 2K/4K if needed)
             val bitrateBps = (settings.videoBitrateMbps * 1_000_000f).toInt().coerceIn(1_500_000, 45_000_000)
@@ -268,37 +261,58 @@ class VideoExporter(
                     resolvedVideoFormat = fmt
                 }
 
-                // Encode Mixed Audio track to AAC
+                // Encode Mixed Audio track to AAC in 5-second chunks so long scripts never OOM
                 onProgress(ExportProgress(0.85f, "Encoding synchronized AAC audio…", totalFrames, totalFrames))
                 val aBufInfo = MediaCodec.BufferInfo()
-                var sampleOffset = 0
                 val chunkSamples = 1024
-                var audioInputDone = false
+                val sliceDurationSec = 5.0f
+                var globalSampleOffset = 0L
+                var sliceStartSec = 0f
 
-                while (!audioInputDone) {
+                while (sliceStartSec < durationSec) {
+                    coroutineContext.ensureActive()
+                    val sliceEndSec = minOf(durationSec, sliceStartSec + sliceDurationSec)
+                    val slicePcm = audioEngine.mixTimelineToPcm(
+                        project = project,
+                        startTimeSec = sliceStartSec,
+                        endTimeSec = sliceEndSec,
+                        includeMusic = settings.includeMusic,
+                        musicVolumeMultiplier = settings.musicVolume
+                    )
+                    var localOffset = 0
+                    while (localOffset < slicePcm.size) {
+                        coroutineContext.ensureActive()
+                        val inIdx = audioEncoder.dequeueInputBuffer(10_000)
+                        if (inIdx >= 0) {
+                            val inBuf = audioEncoder.getInputBuffer(inIdx)!!
+                            inBuf.clear()
+                            val remaining = slicePcm.size - localOffset
+                            val count = min(chunkSamples, min(remaining, inBuf.remaining() / 2))
+                            val ptsUs = (globalSampleOffset * 1_000_000L) / AudioStudioEngine.MIX_SAMPLE_RATE
+                            val shortOrder = inBuf.order(ByteOrder.LITTLE_ENDIAN)
+                            for (i in 0 until count) {
+                                shortOrder.putShort(slicePcm[localOffset + i])
+                            }
+                            audioEncoder.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
+                            localOffset += count
+                            globalSampleOffset += count.toLong()
+                        }
+                        drainEncoderToList(audioEncoder, aBufInfo, false, encodedAudioPackets) { fmt ->
+                            resolvedAudioFormat = fmt
+                        }
+                    }
+                    sliceStartSec = sliceEndSec
+                }
+
+                // Signal end of AAC audio stream
+                var eosQueued = false
+                while (!eosQueued) {
                     coroutineContext.ensureActive()
                     val inIdx = audioEncoder.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
-                        val inBuf = audioEncoder.getInputBuffer(inIdx)!!
-                        inBuf.clear()
-                        val remaining = mixedPcm.size - sampleOffset
-                        if (remaining <= 0) {
-                            audioEncoder.queueInputBuffer(
-                                inIdx, 0, 0,
-                                (sampleOffset * 1_000_000L) / AudioStudioEngine.MIX_SAMPLE_RATE,
-                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                            )
-                            audioInputDone = true
-                        } else {
-                            val count = min(chunkSamples, min(remaining, inBuf.remaining() / 2))
-                            val ptsUs = (sampleOffset * 1_000_000L) / AudioStudioEngine.MIX_SAMPLE_RATE
-                            val shortOrder = inBuf.order(ByteOrder.LITTLE_ENDIAN)
-                            for (i in 0 until count) {
-                                shortOrder.putShort(mixedPcm[sampleOffset + i])
-                            }
-                            audioEncoder.queueInputBuffer(inIdx, 0, count * 2, ptsUs, 0)
-                            sampleOffset += count
-                        }
+                        val ptsUs = (globalSampleOffset * 1_000_000L) / AudioStudioEngine.MIX_SAMPLE_RATE
+                        audioEncoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        eosQueued = true
                     }
                     drainEncoderToList(audioEncoder, aBufInfo, false, encodedAudioPackets) { fmt ->
                         resolvedAudioFormat = fmt
