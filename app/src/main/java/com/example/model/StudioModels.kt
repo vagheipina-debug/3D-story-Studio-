@@ -434,7 +434,13 @@ enum class ReactionBubbleType(
     NONE("None", "", listOf("none", "off", "clear")),
     EXCLAMATION("Alert (!)", "!", listOf("!", "exclamation", "alert", "shock", "bang", "surprised")),
     QUESTION("Confused (?)", "?", listOf("?", "question", "confused", "huh", "what", "thinking")),
-    DOUBLE_EXCLAMATION("Panic (!!)", "!!", listOf("!!", "double exclamation", "double_exclamation", "panic", "omg"));
+    DOUBLE_EXCLAMATION("Panic (!!)", "!!", listOf("!!", "double exclamation", "double_exclamation", "panic", "omg")),
+    HEART("Love", "❤️", listOf("heart", "love", "cute", "adore", "hearts")),
+    LAUGH("Laugh", "😂", listOf("laugh", "lol", "haha", "funny", "laughing")),
+    ANGER("Anger", "💢", listOf("anger", "angry", "mad", "vein", "furious")),
+    SWEAT("Sweat", "💧", listOf("sweat", "nervous", "oops", "awkward", "drop")),
+    IDEA("Idea", "💡", listOf("idea", "bulb", "aha", "eureka", "smart")),
+    SPARKLES("Sparkles", "✨", listOf("sparkle", "sparkles", "shine", "magic", "wow"));
 
     companion object {
         fun fromScriptName(raw: String?): ReactionBubbleType? {
@@ -457,7 +463,14 @@ enum class HairStyle(val displayName: String) {
     BOB("Bob"),
     CAP("Cap"),
     HELMET("Police Cap"),
-    BALD("Bald")
+    BALD("Bald"),
+    PONYTAIL("Ponytail"),
+    CURLY("Curly / Afro"),
+    SIDE_PART("Side Part"),
+    BUNS("Twin Buns"),
+    TURBAN("Turban / Pagdi"),
+    HEADBAND("Headband"),
+    HOOD_UP("Hood Up")
 }
 
 enum class AccessoryType(val displayName: String) {
@@ -468,7 +481,15 @@ enum class AccessoryType(val displayName: String) {
     BADGE("Badge"),
     BACKPACK("Backpack"),
     TIE("Necktie"),
-    HAT("Fedora Hat")
+    HAT("Fedora Hat"),
+    SCARF("Scarf / Dupatta"),
+    BOWTIE("Bowtie"),
+    WATCH("Watch / Bracelet"),
+    HEADPHONES("Headphones"),
+    EARRINGS("Earrings"),
+    FACE_MASK("Face Mask"),
+    BELT("Utility Belt"),
+    SHOULDER_BAG("Shoulder Bag")
 }
 
 enum class CharacterVoiceSource(val displayName: String) {
@@ -519,6 +540,11 @@ data class CharacterProfile(
     val accentColorHex: String = "#FFD166",
     val hairStyle: HairStyle = HairStyle.SHORT,
     val accessory: AccessoryType = AccessoryType.NONE,
+    val accessories: List<AccessoryType> = emptyList(),
+    val outfitTop: OutfitTopStyle = OutfitTopStyle.T_SHIRT,
+    val outfitBottom: OutfitBottomStyle = OutfitBottomStyle.JEANS,
+    val shoeStyle: ShoeStyle = ShoeStyle.SNEAKERS,
+    val heldProp: HeldPropType = HeldPropType.NONE,
     val eyeStyle: EyeStyle = EyeStyle.LARGE_CARTOON,
     val mouthStyle: MouthStyle = MouthStyle.SMILE_BAR,
     val defaultAnimation: AnimationState = AnimationState.IDLE,
@@ -533,6 +559,18 @@ data class CharacterProfile(
             RigType.fromSpecies(species)
         } else {
             rigType
+        }
+
+    /**
+     * Merges legacy single [accessory] with the new multi-accessory [accessories] list
+     * so existing projects stay backward-compatible while allowing layered fashion.
+     */
+    val resolvedAccessories: List<AccessoryType>
+        get() = buildList {
+            if (accessory != AccessoryType.NONE) add(accessory)
+            for (item in accessories) {
+                if (item != AccessoryType.NONE && item !in this) add(item)
+            }
         }
 }
 

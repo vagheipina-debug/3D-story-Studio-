@@ -451,6 +451,17 @@ fun StudioViewport3D(
                         style = Stroke(width = 1.5f)
                     )
                 }
+                if (resolution.aspectLabel == "9:16") {
+                    ShortsSafeZoneOverlay()
+                }
+            }
+
+            if (frame != null) {
+                WeatherParticleOverlay(
+                    weather = frame.lighting.weather,
+                    lighting = frame.lighting.preset,
+                    timeSec = frame.timeSec
+                )
             }
 
             // Clean Cinematic HUD Overlay

@@ -11,8 +11,11 @@ import com.example.model.EnvironmentPreset
 import com.example.model.EyeStyle
 import com.example.model.FacialExpression
 import com.example.model.HairStyle
+import com.example.model.HeldPropType
 import com.example.model.LightingPreset
 import com.example.model.MouthStyle
+import com.example.model.OutfitBottomStyle
+import com.example.model.OutfitTopStyle
 import com.example.model.PreviewQuality
 import com.example.model.ReactionBubbleType
 import com.example.model.RigType
@@ -575,27 +578,132 @@ class StudioGLRenderer(
                 drawMatrixBox(upper, 0f, 0.06f, 0.19f, 0.12f, 0.08f, 0.03f, trimR, trimG, trimB, emissive = 0.2f)
             }
 
-            // Torso Accessories
-            when (c.accessory) {
-                AccessoryType.TIE -> if (!isOutlinePass) {
-                    drawMatrixBox(upper, 0f, torsoH * 0.54f, 0.19f, 0.10f, 0.42f, 0.05f, accR, accG, accB)
+            // Outfit Bottom Silhouette (Skirt / Lehenga flare)
+            if (c.outfitBottom == OutfitBottomStyle.SKIRT) {
+                drawMatrixBox(upper, 0f, -0.14f, 0f, 0.78f * tw, 0.34f, 0.54f, pantsR, pantsG, pantsB)
+                if (!isOutlinePass) {
+                    drawMatrixBox(upper, 0f, -0.29f, 0f, 0.80f * tw, 0.04f, 0.56f, trimR, trimG, trimB)
                 }
-                AccessoryType.BADGE -> if (!isOutlinePass) {
-                    drawMatrixBox(upper, 0.18f * tw, torsoH * 0.72f, 0.19f, 0.12f, 0.12f, 0.05f, accR, accG, accB, emissive = 0.35f)
+            }
+
+            // Outfit Top Silhouette Extensions
+            when (c.outfitTop) {
+                OutfitTopStyle.HOODIE -> {
+                    drawMatrixBox(upper, 0f, torsoH * 0.25f, 0.185f, 0.38f * tw, 0.20f, 0.05f, shirtR * 0.85f, shirtG * 0.85f, shirtB * 0.85f)
+                    drawMatrixBox(upper, 0f, torsoH - 0.02f, -0.17f, 0.44f * tw, 0.16f, 0.18f, shirtR * 0.90f, shirtG * 0.90f, shirtB * 0.90f)
                 }
-                AccessoryType.BACKPACK -> {
-                    drawMatrixBox(upper, 0f, torsoH * 0.52f, -0.28f, 0.48f * tw, 0.52f, 0.24f, accR, accG, accB)
+                OutfitTopStyle.JACKET -> if (!isOutlinePass) {
+                    drawMatrixBox(upper, -0.16f * tw, torsoH * 0.52f, 0.185f, 0.14f * tw, torsoH * 0.88f, 0.04f, shirtR * 0.80f, shirtG * 0.80f, shirtB * 0.80f)
+                    drawMatrixBox(upper, 0.16f * tw, torsoH * 0.52f, 0.185f, 0.14f * tw, torsoH * 0.88f, 0.04f, shirtR * 0.80f, shirtG * 0.80f, shirtB * 0.80f)
+                }
+                OutfitTopStyle.KURTA -> {
+                    drawMatrixBox(upper, 0f, -0.08f, 0f, 0.66f * tw, 0.28f, 0.39f, shirtR, shirtG, shirtB)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(upper, 0f, torsoH * 0.72f, 0.188f, 0.08f, 0.26f, 0.03f, trimR, trimG, trimB)
+                    }
+                }
+                OutfitTopStyle.SUPERHERO_CAPE -> {
+                    drawMatrixBox(upper, 0f, torsoH * 0.30f, -0.22f, 0.72f * tw, 0.92f, 0.05f, trimR, trimG, trimB)
+                }
+                OutfitTopStyle.SWEATER_VEST -> if (!isOutlinePass) {
+                    drawMatrixBox(upper, 0f, torsoH - 0.08f, 0.185f, 0.24f * tw, 0.16f, 0.03f, 0.96f, 0.96f, 0.98f)
                 }
                 else -> Unit
             }
 
-            // Arms + Hands (+ optional held prop in right hand)
+            // Multi-Accessory Torso Pass
+            val wornAccessories = c.resolvedAccessories
+            for (acc in wornAccessories) {
+                when (acc) {
+                    AccessoryType.TIE -> if (!isOutlinePass) {
+                        drawMatrixBox(upper, 0f, torsoH * 0.54f, 0.19f, 0.10f, 0.42f, 0.05f, accR, accG, accB)
+                    }
+                    AccessoryType.BOWTIE -> if (!isOutlinePass) {
+                        drawMatrixBox(upper, 0f, torsoH - 0.11f, 0.195f, 0.20f, 0.075f, 0.04f, accR, accG, accB)
+                    }
+                    AccessoryType.BADGE -> if (!isOutlinePass) {
+                        drawMatrixBox(upper, 0.18f * tw, torsoH * 0.72f, 0.19f, 0.12f, 0.12f, 0.05f, accR, accG, accB, emissive = 0.35f)
+                    }
+                    AccessoryType.BACKPACK -> {
+                        drawMatrixBox(upper, 0f, torsoH * 0.52f, -0.28f, 0.48f * tw, 0.52f, 0.24f, accR, accG, accB)
+                    }
+                    AccessoryType.SCARF -> {
+                        drawMatrixBox(upper, 0f, torsoH - 0.04f, 0.02f, 0.64f * tw, 0.12f, 0.42f, accR, accG, accB)
+                        drawMatrixBox(upper, 0.14f * tw, torsoH * 0.56f, 0.21f, 0.14f, 0.36f, 0.05f, accR * 0.9f, accG * 0.9f, accB * 0.9f)
+                    }
+                    AccessoryType.BELT -> if (!isOutlinePass) {
+                        drawMatrixBox(upper, 0f, 0.06f, 0f, 0.67f * tw, 0.11f, 0.40f, 0.22f, 0.14f, 0.08f)
+                        drawMatrixBox(upper, 0f, 0.06f, 0.205f, 0.13f, 0.09f, 0.03f, 0.95f, 0.78f, 0.25f, emissive = 0.25f)
+                    }
+                    AccessoryType.SHOULDER_BAG -> {
+                        drawMatrixBox(upper, -0.34f * tw, 0.16f, 0.06f, 0.16f, 0.30f, 0.28f, accR, accG, accB)
+                        if (!isOutlinePass) {
+                            drawMatrixBox(upper, 0f, torsoH * 0.52f, 0.19f, 0.64f * tw, 0.05f, 0.04f, accR * 0.8f, accG * 0.8f, accB * 0.8f)
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            // Arms + Hands (+ optional held prop in right hand from character wardrobe or timeline)
             val shoulderY = torsoH - 0.08f
             val armH = 0.60f * limb
             drawLimb(upper, -0.43f * tw, shoulderY, 0f, p.leftArmPitch, p.leftArmRoll, 0.20f, armH, 0.21f, shirtR * 0.94f, shirtG * 0.94f, shirtB * 0.94f, skinR, skinG, skinB, isLeg = false, outlineOnly = isOutlinePass)
             drawLimb(upper, 0.43f * tw, shoulderY, 0f, p.rightArmPitch, p.rightArmRoll, 0.20f, armH, 0.21f, shirtR * 0.94f, shirtG * 0.94f, shirtB * 0.94f, skinR, skinG, skinB, isLeg = false, outlineOnly = isOutlinePass)
+            if (AccessoryType.WATCH in wornAccessories && !isOutlinePass) {
+                val watchArm = upper.clone()
+                Matrix.translateM(watchArm, 0, -0.43f * tw, shoulderY, 0f)
+                Matrix.rotateM(watchArm, 0, p.leftArmPitch, 1f, 0f, 0f)
+                Matrix.rotateM(watchArm, 0, p.leftArmRoll, 0f, 0f, 1f)
+                drawMatrixBox(watchArm, 0f, -armH * 0.78f, 0f, 0.23f, 0.06f, 0.23f, 0.15f, 0.18f, 0.22f)
+                drawMatrixBox(watchArm, 0f, -armH * 0.78f, 0.12f, 0.09f, 0.05f, 0.02f, 0.35f, 0.85f, 1f, emissive = 0.45f)
+            }
             if (ec.heldItem != null) {
                 drawHeldPropAtHand(upper, 0.43f * tw, shoulderY, armH, p.rightArmPitch, p.rightArmRoll, ec.heldItem, isOutlinePass)
+            } else if (c.heldProp != HeldPropType.NONE && !isOutlinePass) {
+                val propM = upper.clone()
+                Matrix.translateM(propM, 0, 0.43f * tw, shoulderY, 0f)
+                Matrix.rotateM(propM, 0, p.rightArmPitch, 1f, 0f, 0f)
+                Matrix.rotateM(propM, 0, p.rightArmRoll, 0f, 0f, 1f)
+                Matrix.translateM(propM, 0, 0f, -armH + 0.03f, 0.16f)
+                when (c.heldProp) {
+                    HeldPropType.PHONE -> {
+                        drawMatrixBox(propM, 0f, 0f, 0f, 0.10f, 0.18f, 0.025f, 0.10f, 0.12f, 0.16f)
+                        drawMatrixBox(propM, 0f, 0f, 0.015f, 0.08f, 0.14f, 0.01f, 0.45f, 0.80f, 1f, emissive = 0.55f)
+                    }
+                    HeldPropType.COFFEE_CUP -> {
+                        drawMatrixBox(propM, 0f, 0.02f, 0f, 0.11f, 0.16f, 0.11f, 0.96f, 0.94f, 0.90f)
+                        drawMatrixBox(propM, 0f, 0.105f, 0f, 0.125f, 0.03f, 0.125f, 0.35f, 0.22f, 0.14f)
+                    }
+                    HeldPropType.UMBRELLA -> {
+                        drawMatrixBox(propM, 0f, 0.38f, 0f, 0.035f, 0.82f, 0.035f, 0.25f, 0.25f, 0.30f)
+                        drawMatrixBox(propM, 0f, 0.78f, 0f, 0.78f, 0.12f, 0.78f, accR, accG, accB)
+                    }
+                    HeldPropType.MICROPHONE -> {
+                        drawMatrixBox(propM, 0f, 0.05f, 0f, 0.045f, 0.22f, 0.045f, 0.16f, 0.18f, 0.22f)
+                        drawMatrixBox(propM, 0f, 0.18f, 0f, 0.095f, 0.095f, 0.095f, 0.55f, 0.58f, 0.64f)
+                    }
+                    HeldPropType.BOOK -> {
+                        drawMatrixBox(propM, 0f, 0.02f, 0.02f, 0.20f, 0.26f, 0.055f, accR, accG, accB)
+                        drawMatrixBox(propM, 0f, 0.02f, 0.05f, 0.17f, 0.23f, 0.02f, 0.96f, 0.95f, 0.92f)
+                    }
+                    HeldPropType.BALL -> {
+                        drawMatrixBox(propM, 0f, 0.02f, 0.04f, 0.22f, 0.22f, 0.22f, 0.94f, 0.45f, 0.14f)
+                    }
+                    HeldPropType.SHOPPING_BAG -> {
+                        drawMatrixBox(propM, 0f, -0.14f, 0f, 0.24f, 0.28f, 0.12f, accR, accG, accB)
+                        drawMatrixBox(propM, 0f, 0.01f, 0f, 0.14f, 0.06f, 0.03f, 0.25f, 0.25f, 0.28f)
+                    }
+                    HeldPropType.SWORD_WAND -> {
+                        drawMatrixBox(propM, 0f, 0.02f, 0f, 0.045f, 0.14f, 0.045f, 0.35f, 0.22f, 0.12f)
+                        drawMatrixBox(propM, 0f, 0.28f, 0f, 0.06f, 0.48f, 0.03f, 0.85f, 0.92f, 1f, emissive = 0.45f)
+                    }
+                    HeldPropType.CAMERA -> {
+                        drawMatrixBox(propM, 0f, 0.02f, 0.02f, 0.18f, 0.13f, 0.10f, 0.18f, 0.20f, 0.24f)
+                        drawMatrixBox(propM, 0f, 0.02f, 0.08f, 0.08f, 0.08f, 0.05f, 0.35f, 0.65f, 0.95f, emissive = 0.35f)
+                    }
+                    HeldPropType.NONE -> Unit
+                }
             }
 
             // Head hierarchy (slightly larger stylized proportions)
@@ -722,28 +830,76 @@ class StudioGLRenderer(
                     }
                 }
                 HairStyle.BALD -> Unit
+                HairStyle.PONYTAIL -> {
+                    drawMatrixBox(headM, 0f, 0.58f, -0.02f, 0.56f, 0.14f, 0.54f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0f, 0.34f, -0.34f, 0.20f, 0.42f, 0.16f, hairR, hairG, hairB)
+                }
+                HairStyle.CURLY -> {
+                    drawMatrixBox(headM, 0f, 0.64f, 0f, 0.64f, 0.24f, 0.62f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, -0.26f, 0.48f, 0f, 0.18f, 0.24f, 0.46f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.26f, 0.48f, 0f, 0.18f, 0.24f, 0.46f, hairR, hairG, hairB)
+                }
+                HairStyle.SIDE_PART -> {
+                    drawMatrixBox(headM, 0.04f, 0.59f, 0.02f, 0.58f, 0.14f, 0.54f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, -0.18f, 0.54f, 0.24f, 0.22f, 0.09f, 0.10f, hairR, hairG, hairB)
+                }
+                HairStyle.BUNS -> {
+                    drawMatrixBox(headM, 0f, 0.58f, -0.02f, 0.56f, 0.14f, 0.54f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, -0.26f, 0.68f, -0.08f, 0.20f, 0.20f, 0.20f, hairR, hairG, hairB)
+                    drawMatrixBox(headM, 0.26f, 0.68f, -0.08f, 0.20f, 0.20f, 0.20f, hairR, hairG, hairB)
+                }
+                HairStyle.TURBAN -> {
+                    drawMatrixBox(headM, 0f, 0.62f, 0f, 0.64f, 0.26f, 0.60f, accR, accG, accB)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(headM, 0f, 0.62f, 0.305f, 0.12f, 0.12f, 0.05f, trimR, trimG, trimB, emissive = 0.28f)
+                    }
+                }
+                HairStyle.HEADBAND -> {
+                    drawMatrixBox(headM, 0f, 0.58f, -0.02f, 0.56f, 0.14f, 0.54f, hairR, hairG, hairB)
+                    if (!isOutlinePass) {
+                        drawMatrixBox(headM, 0f, 0.48f, 0f, 0.55f, 0.065f, 0.52f, accR, accG, accB)
+                    }
+                }
+                HairStyle.HOOD_UP -> {
+                    drawMatrixBox(headM, 0f, 0.58f, -0.04f, 0.62f, 0.20f, 0.60f, shirtR, shirtG, shirtB)
+                    drawMatrixBox(headM, 0f, 0.34f, -0.28f, 0.60f, 0.52f, 0.14f, shirtR * 0.92f, shirtG * 0.92f, shirtB * 0.92f)
+                }
             }
 
-            // Head Accessories
-            when (c.accessory) {
-                AccessoryType.GLASSES -> if (!isOutlinePass) {
-                    drawMatrixBox(headM, -0.12f, 0.34f, 0.268f, 0.145f, 0.115f, 0.025f, 0.14f, 0.16f, 0.22f)
-                    drawMatrixBox(headM, 0.12f, 0.34f, 0.268f, 0.145f, 0.115f, 0.025f, 0.14f, 0.16f, 0.22f)
-                    drawMatrixBox(headM, 0f, 0.35f, 0.268f, 0.08f, 0.03f, 0.025f, 0.14f, 0.16f, 0.22f)
+            // Head Multi-Accessories
+            for (acc in wornAccessories) {
+                when (acc) {
+                    AccessoryType.GLASSES -> if (!isOutlinePass) {
+                        drawMatrixBox(headM, -0.12f, 0.34f, 0.268f, 0.145f, 0.115f, 0.025f, 0.14f, 0.16f, 0.22f)
+                        drawMatrixBox(headM, 0.12f, 0.34f, 0.268f, 0.145f, 0.115f, 0.025f, 0.14f, 0.16f, 0.22f)
+                        drawMatrixBox(headM, 0f, 0.35f, 0.268f, 0.08f, 0.03f, 0.025f, 0.14f, 0.16f, 0.22f)
+                    }
+                    AccessoryType.SUNGLASSES -> if (!isOutlinePass) {
+                        drawMatrixBox(headM, -0.12f, 0.34f, 0.272f, 0.165f, 0.115f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
+                        drawMatrixBox(headM, 0.12f, 0.34f, 0.272f, 0.165f, 0.115f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
+                        drawMatrixBox(headM, 0f, 0.36f, 0.272f, 0.10f, 0.035f, 0.03f, accR, accG, accB)
+                    }
+                    AccessoryType.CROWN -> {
+                        drawMatrixBox(headM, 0f, 0.71f, 0f, 0.46f, 0.14f, 0.46f, 0.96f, 0.77f, 0.26f, emissive = 0.35f)
+                    }
+                    AccessoryType.HAT -> {
+                        drawMatrixBox(headM, 0f, 0.64f, 0f, 0.74f, 0.055f, 0.74f, accR * 0.7f, accG * 0.7f, accB * 0.7f)
+                        drawMatrixBox(headM, 0f, 0.74f, 0f, 0.48f, 0.20f, 0.48f, accR * 0.85f, accG * 0.85f, accB * 0.85f)
+                    }
+                    AccessoryType.HEADPHONES -> if (!isOutlinePass) {
+                        drawMatrixBox(headM, 0f, 0.61f, 0f, 0.60f, 0.06f, 0.10f, 0.16f, 0.18f, 0.22f)
+                        drawMatrixBox(headM, -0.31f, 0.32f, 0f, 0.08f, 0.18f, 0.18f, accR, accG, accB)
+                        drawMatrixBox(headM, 0.31f, 0.32f, 0f, 0.08f, 0.18f, 0.18f, accR, accG, accB)
+                    }
+                    AccessoryType.EARRINGS -> if (!isOutlinePass) {
+                        drawMatrixBox(headM, -0.295f, 0.22f, 0f, 0.04f, 0.06f, 0.04f, 0.98f, 0.82f, 0.28f, emissive = 0.35f)
+                        drawMatrixBox(headM, 0.295f, 0.22f, 0f, 0.04f, 0.06f, 0.04f, 0.98f, 0.82f, 0.28f, emissive = 0.35f)
+                    }
+                    AccessoryType.FACE_MASK -> if (!isOutlinePass) {
+                        drawMatrixBox(headM, 0f, 0.19f, 0.252f, 0.34f, 0.15f, 0.045f, 0.90f, 0.95f, 0.98f)
+                    }
+                    else -> Unit
                 }
-                AccessoryType.SUNGLASSES -> if (!isOutlinePass) {
-                    drawMatrixBox(headM, -0.12f, 0.34f, 0.272f, 0.165f, 0.115f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
-                    drawMatrixBox(headM, 0.12f, 0.34f, 0.272f, 0.165f, 0.115f, 0.03f, 0.08f, 0.09f, 0.13f, emissive = 0.1f)
-                    drawMatrixBox(headM, 0f, 0.36f, 0.272f, 0.10f, 0.035f, 0.03f, accR, accG, accB)
-                }
-                AccessoryType.CROWN -> {
-                    drawMatrixBox(headM, 0f, 0.71f, 0f, 0.46f, 0.14f, 0.46f, 0.96f, 0.77f, 0.26f, emissive = 0.35f)
-                }
-                AccessoryType.HAT -> {
-                    drawMatrixBox(headM, 0f, 0.64f, 0f, 0.74f, 0.055f, 0.74f, accR * 0.7f, accG * 0.7f, accB * 0.7f)
-                    drawMatrixBox(headM, 0f, 0.74f, 0f, 0.48f, 0.20f, 0.48f, accR * 0.85f, accG * 0.85f, accB * 0.85f)
-                }
-                else -> Unit
             }
         }
 
@@ -939,6 +1095,9 @@ class StudioGLRenderer(
                     }
                 }
                 HairStyle.BALD -> Unit
+                else -> {
+                    drawMatrixSphere(headM, 0f, 0.56f, -0.02f, 0.56f, 0.24f, 0.52f, hairR, hairG, hairB)
+                }
             }
 
             when (c.accessory) {
@@ -1219,6 +1378,40 @@ class StudioGLRenderer(
                 drawMatrixBox(bM, 0f, 0.075f, zSym, 0.054f, 0.075f, 0.028f, r, g, b, emissive = 0.32f)
                 // Question dot
                 drawMatrixSphere(bM, 0f, -0.018f, zSym, 0.068f, 0.068f, 0.032f, r, g, b, emissive = 0.32f)
+            }
+            ReactionBubbleType.HEART -> {
+                val r = 0.96f; val g = 0.22f; val b = 0.38f
+                drawMatrixSphere(bM, -0.055f, 0.155f, zSym, 0.115f, 0.115f, 0.035f, r, g, b, emissive = 0.42f)
+                drawMatrixSphere(bM, 0.055f, 0.155f, zSym, 0.115f, 0.115f, 0.035f, r, g, b, emissive = 0.42f)
+                drawMatrixBox(bM, 0f, 0.065f, zSym, 0.125f, 0.125f, 0.03f, r, g, b, emissive = 0.42f)
+            }
+            ReactionBubbleType.LAUGH -> {
+                val r = 0.98f; val g = 0.78f; val b = 0.14f
+                drawMatrixSphere(bM, 0f, 0.11f, zSym, 0.22f, 0.22f, 0.035f, r, g, b, emissive = 0.38f)
+                drawMatrixBox(bM, -0.05f, 0.14f, zSym + 0.015f, 0.045f, 0.028f, 0.02f, 0.18f, 0.12f, 0.06f)
+                drawMatrixBox(bM, 0.05f, 0.14f, zSym + 0.015f, 0.045f, 0.028f, 0.02f, 0.18f, 0.12f, 0.06f)
+                drawMatrixBox(bM, 0f, 0.06f, zSym + 0.015f, 0.105f, 0.055f, 0.02f, 0.92f, 0.25f, 0.28f)
+            }
+            ReactionBubbleType.ANGER -> {
+                val r = 0.95f; val g = 0.18f; val b = 0.18f
+                drawMatrixBox(bM, 0f, 0.11f, zSym, 0.19f, 0.042f, 0.03f, r, g, b, emissive = 0.42f)
+                drawMatrixBox(bM, 0f, 0.11f, zSym, 0.042f, 0.19f, 0.03f, r, g, b, emissive = 0.42f)
+            }
+            ReactionBubbleType.SWEAT -> {
+                val r = 0.22f; val g = 0.68f; val b = 0.98f
+                drawMatrixSphere(bM, 0f, 0.08f, zSym, 0.14f, 0.18f, 0.035f, r, g, b, emissive = 0.38f)
+                drawMatrixSphere(bM, 0f, 0.19f, zSym, 0.08f, 0.10f, 0.035f, r, g, b, emissive = 0.38f)
+            }
+            ReactionBubbleType.IDEA -> {
+                val r = 1.0f; val g = 0.86f; val b = 0.20f
+                drawMatrixSphere(bM, 0f, 0.15f, zSym, 0.16f, 0.18f, 0.035f, r, g, b, emissive = 0.55f)
+                drawMatrixBox(bM, 0f, 0.01f, zSym, 0.08f, 0.07f, 0.03f, 0.55f, 0.58f, 0.62f)
+            }
+            ReactionBubbleType.SPARKLES -> {
+                val r = 1.0f; val g = 0.84f; val b = 0.28f
+                drawMatrixBox(bM, 0f, 0.12f, zSym, 0.18f, 0.038f, 0.03f, r, g, b, emissive = 0.55f)
+                drawMatrixBox(bM, 0f, 0.12f, zSym, 0.038f, 0.18f, 0.03f, r, g, b, emissive = 0.55f)
+                drawMatrixSphere(bM, 0.09f, 0.21f, zSym, 0.05f, 0.05f, 0.03f, 1f, 0.96f, 0.65f, emissive = 0.55f)
             }
             ReactionBubbleType.NONE -> Unit
         }

@@ -411,6 +411,46 @@ private fun CharacterInspectorPanel(
                             }
                         }
                     }
+                    item {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val libraryStore = remember(ctx) { com.example.model.LocalCreatorLibraryStore(ctx) }
+                        var savedActors by remember { mutableStateOf(libraryStore.loadSavedActors()) }
+                        Spacer(Modifier.height(8.dp))
+                        com.example.ui.components.WardrobeAndFashionPanel(
+                            character = char,
+                            savedActors = savedActors,
+                            onUpdateCharacter = { viewModel.updateCharacter(it) },
+                            onSaveToLibrary = { toSave ->
+                                libraryStore.saveActor(
+                                    com.example.model.SavedActorTemplate(
+                                        displayName = toSave.name.ifBlank { "Actor" },
+                                        profile = toSave
+                                    )
+                                )
+                                savedActors = libraryStore.loadSavedActors()
+                            },
+                            onApplySavedActor = { tpl ->
+                                viewModel.updateCharacter(
+                                    char.copy(
+                                        skinColorHex = tpl.profile.skinColorHex,
+                                        hairColorHex = tpl.profile.hairColorHex,
+                                        eyeColorHex = tpl.profile.eyeColorHex,
+                                        shirtColorHex = tpl.profile.shirtColorHex,
+                                        pantsColorHex = tpl.profile.pantsColorHex,
+                                        shoesColorHex = tpl.profile.shoesColorHex,
+                                        accentColorHex = tpl.profile.accentColorHex,
+                                        hairStyle = tpl.profile.hairStyle,
+                                        accessory = tpl.profile.accessory,
+                                        accessories = tpl.profile.accessories,
+                                        outfitTop = tpl.profile.outfitTop,
+                                        outfitBottom = tpl.profile.outfitBottom,
+                                        shoeStyle = tpl.profile.shoeStyle,
+                                        heldProp = tpl.profile.heldProp
+                                    )
+                                )
+                            }
+                        )
+                    }
                 }
 
                 CharCategory.COLORS -> {
