@@ -28,6 +28,7 @@ import com.example.model.BgmMoodPreset
 import com.example.model.StoryAudioMixSettings
 import com.example.model.VoiceActingStyle
 import com.example.model.VoiceCastCatalog
+import com.example.model.VoiceEngineMode
 import com.example.ui.theme.StudioAccentPrimary
 import com.example.ui.theme.StudioAccentSecondary
 import com.example.ui.theme.StudioBorder
@@ -37,8 +38,10 @@ import com.example.ui.theme.StudioTextSecondary
 
 /**
  * Storytelling Audio Mixer panel for the Audio Studio tab:
+ * - Voice Engine (Gemini TTS via Firebase AI Logic with automatic offline fallback)
+ * - Anti-metallic mastering (48 kHz · 6.5 kHz de-esser · 6% room warmth · 120ms pad)
  * - Language routing mode (Auto-Detect Devanagari/Gujarati + 9 languages)
- * - Mood BGM presets with Auto-Ducking (18% during speech, 65% in pauses, 150ms ramp)
+ * - Mood BGM presets with Auto-Ducking (18% during speech, 60% in pauses, 150ms ramp)
  * - Scene Ambience layer
  * - Master Limiter for mobile speakers (-14dB threshold, 4:1 ratio)
  * - One-tap Spot SFX timeline triggers
@@ -52,8 +55,23 @@ fun StorytellingAudioMixerPanel(
     StudioPanel {
         StudioSectionTitle(
             title = "Storytelling Audio Mixer",
-            subtitle = "Auto-ducked BGM · Ambience · Unicode script routing · Spot SFX"
+            subtitle = "48 kHz · De-esser 6.5kHz · 6% room warmth · Auto-ducked BGM"
         )
+        Spacer(Modifier.height(8.dp))
+
+        // Voice Engine selector
+        Text("Voice Synthesis Engine", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(VoiceEngineMode.entries) { mode ->
+                StudioSelectChip(
+                    label = mode.displayName,
+                    selected = settings.voiceEngineMode == mode,
+                    accent = StudioAccentPrimary,
+                    onClick = { onUpdate(settings.copy(voiceEngineMode = mode)) }
+                )
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
 
         // Language routing selector

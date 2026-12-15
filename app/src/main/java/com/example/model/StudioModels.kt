@@ -24,6 +24,21 @@ enum class AnimationStyle(val displayName: String, val shortLabel: String, val s
         "Noodle-Rig Shorts",
         "Noodle-Rig",
         "Flat-white deadpan heads, dark-brown outlines, pear bodies, noodle limbs & reaction bubbles"
+    ),
+    SOFT_SMOOTH_3D(
+        "Soft Smooth 3D",
+        "Soft Smooth",
+        "Matte clay-like shading, warm soft shadows & subtle squash-and-stretch bounce physics"
+    ),
+    STOP_MOTION_12FPS(
+        "Stop-Motion 12fps",
+        "Stop-Motion",
+        "Smooth camera with stepped 12 FPS character motion for a handcrafted claymation look"
+    ),
+    NEON_GLOW_3D(
+        "Neon Glow 3D",
+        "Neon Glow",
+        "Deep twilight ambient light, luminous edge accents, glowing eyes & bloom highlights"
     )
 }
 
@@ -36,7 +51,11 @@ data class StyleRenderConfig(
     val shadowIntensity: Float = 0.48f,
     val lightingIntensity: Float = 1.0f,
     val flatShadingEnabled: Boolean = false,
-    val parallaxStrength: Float = 1.0f
+    val parallaxStrength: Float = 1.0f,
+    val motionQuantizeFps: Int = 0,
+    val eyeBlinkEnabled: Boolean = true,
+    val dynamicEyebrowsEnabled: Boolean = true,
+    val idleBreathingEnabled: Boolean = true
 )
 
 // --- Scene-Wide Professional Color Palette System ---
@@ -824,7 +843,7 @@ data class ExportSettings(
     val resolution: ResolutionPreset = ResolutionPreset.FHD_1080_1920,
     val fps: Int = 30,
     val videoBitrateMbps: Float = 12f,
-    val audioBitrateKbps: Int = 128,
+    val audioBitrateKbps: Int = 192,
     val burnSubtitles: Boolean = true,
     val includeMusic: Boolean = true,
     val musicVolume: Float = 0.45f,
@@ -871,5 +890,5 @@ data class StoryProject(
     val audioMixSettings: StoryAudioMixSettings = StoryAudioMixSettings()
 ) {
     val totalDurationSec: Float
-        get() = timelineEvents.maxOfOrNull { it.endTimeSec }?.coerceAtLeast(4f) ?: 6f
+        get() = timelineEvents.maxOfOrNull { it.endTimeSec }?.let { (it + 0.6f).coerceAtLeast(4f) } ?: 6f
 }

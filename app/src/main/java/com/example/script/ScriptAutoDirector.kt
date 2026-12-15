@@ -349,10 +349,14 @@ object ScriptAutoDirector {
     private fun inferLightingCue(text: String): LightingPreset? {
         val lower = text.lowercase()
         return when {
-            lower.contains("night") || lower.contains("midnight") || lower.contains("dark") || lower.contains("stars") -> LightingPreset.NIGHT
-            lower.contains("sunset") || lower.contains("evening") || lower.contains("dusk") -> LightingPreset.SUNSET
-            lower.contains("morning") || lower.contains("sunny") || lower.contains("afternoon") -> LightingPreset.DAY
-            lower.contains("rain") || lower.contains("storm") || lower.contains("cloudy") -> LightingPreset.OVERCAST
+            lower.contains("night") || lower.contains("midnight") || lower.contains("dark") || lower.contains("stars") ||
+                text.contains("रात्रि") || text.contains("रात") || text.contains("शुभ रात्रि") -> LightingPreset.NIGHT
+            lower.contains("sunset") || lower.contains("evening") || lower.contains("dusk") ||
+                text.contains("शाम") || text.contains("ढलने") || text.contains("संध्या") -> LightingPreset.SUNSET
+            lower.contains("morning") || lower.contains("sunny") || lower.contains("afternoon") ||
+                text.contains("सुप्रभात") || text.contains("सुबह") || text.contains("धूप") || text.contains("दोपहर") -> LightingPreset.DAY
+            lower.contains("rain") || lower.contains("storm") || lower.contains("cloudy") ||
+                text.contains("बारिश") || text.contains("बादल") -> LightingPreset.OVERCAST
             else -> null
         }
     }

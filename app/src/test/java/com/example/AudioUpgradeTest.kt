@@ -52,9 +52,9 @@ class AudioUpgradeTest {
     @Test
     fun `audio mixer catalogs contain all requested languages moods ambience and acting styles`() {
         assertEquals(10, VoiceCastCatalog.SUPPORTED_LANGUAGES.size)
-        assertEquals(7, BgmMoodPreset.entries.size)
-        assertEquals(7, AmbiencePreset.entries.size)
+        assertEquals(10, BgmMoodPreset.entries.size)
+        assertEquals(8, AmbiencePreset.entries.size)
         assertEquals(8, VoiceActingStyle.entries.size)
-        assertTrue(VoiceCastCatalog.recommendedRateOffsetPercent("OFFICERSAM") == -5f)
+        assertTrue(VoiceCastCatalog.recommendedRateOffsetPercent("OFFICERSAM") == -6f)
     }
 }

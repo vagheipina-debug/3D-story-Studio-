@@ -540,6 +540,17 @@ object WorldGeometry {
         }
         addBench(out, -2.5f, -1.2f)
         addLampPost(out, 2.4f, -1.5f)
+        // Perimeter low-poly hedges so the park never ends in an empty void
+        out.box(-10.5f, 0.55f, -6.5f, 1.4f, 1.1f, 14.0f, "#2B6A3E", layer = DepthLayer.DISTANT, role = PartRole.STRUCTURE)
+        out.box(10.5f, 0.55f, -6.5f, 1.4f, 1.1f, 14.0f, "#2B6A3E", layer = DepthLayer.DISTANT, role = PartRole.STRUCTURE)
+        out.box(0f, 0.55f, -13.2f, 22.0f, 1.1f, 1.3f, "#255D36", layer = DepthLayer.BACKGROUND, role = PartRole.STRUCTURE)
+        // Rolling distant hills on horizon
+        out.box(-9.0f, 2.4f, -16.5f, 14.0f, 4.8f, 5.5f, "#3A7D4F", layer = DepthLayer.BACKGROUND, role = PartRole.BACKDROP)
+        out.box(9.5f, 3.0f, -17.0f, 15.0f, 6.0f, 5.5f, "#336E45", layer = DepthLayer.BACKGROUND, role = PartRole.BACKDROP)
+        // Decorative grass tufts
+        for ((gx, gz) in listOf(-4.2f to 2.2f, 3.8f to 2.6f, -3.5f to -4.2f, 1.8f to -7.5f)) {
+            out.box(gx, 0.14f, gz, 0.55f, 0.28f, 0.55f, "#54A85B", role = PartRole.DETAIL)
+        }
     }
 
     private fun buildEmptyStage(out: MutableList<BoxPart>) {

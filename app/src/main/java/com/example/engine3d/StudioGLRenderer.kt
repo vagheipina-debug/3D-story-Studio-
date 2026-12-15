@@ -235,6 +235,9 @@ class StudioGLRenderer(
             AnimationStyle.LAYERED_2_5D -> 1f
             AnimationStyle.CEL_TOON_3D -> 2f
             AnimationStyle.NOODLE_RIG -> 3f
+            AnimationStyle.SOFT_SMOOTH_3D -> 0f
+            AnimationStyle.STOP_MOTION_12FPS -> 2f
+            AnimationStyle.NEON_GLOW_3D -> 2f
         }
         val effectiveToon = when {
             isNoodleRig -> 0.85f
@@ -381,6 +384,9 @@ class StudioGLRenderer(
             AnimationStyle.LAYERED_2_5D -> 1f
             AnimationStyle.CEL_TOON_3D -> 2f
             AnimationStyle.NOODLE_RIG -> 3f
+            AnimationStyle.SOFT_SMOOTH_3D -> 0f
+            AnimationStyle.STOP_MOTION_12FPS -> 2f
+            AnimationStyle.NEON_GLOW_3D -> 2f
         }
         configureMainShader(
             lightDir = Vec3(0.45f, 0.82f, 0.55f),

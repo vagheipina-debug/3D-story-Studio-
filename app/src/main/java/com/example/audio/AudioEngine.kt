@@ -30,6 +30,7 @@ import com.example.model.LipSyncSettings
 import com.example.model.StoryProject
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
+import com.example.model.VoiceEngineMode
 import com.example.model.VoiceGender
 import com.example.model.WordTiming
 import kotlinx.coroutines.CompletableDeferred
@@ -94,7 +95,7 @@ data class DecodedPcmAudio(
 class AudioStudioEngine(private val context: Context) {
 
     companion object {
-        const val MIX_SAMPLE_RATE = 44100
+        const val MIX_SAMPLE_RATE = AudioMasteringDsp.MASTER_SAMPLE_RATE
         const val ENVELOPE_FPS = 30 // ~33.3 ms per RMS window for tight Hindi lip-sync
         const val SILENCE_THRESHOLD_DB = -45.0
 
@@ -597,10 +598,22 @@ class AudioStudioEngine(private val context: Context) {
                 thresholdDb = SILENCE_THRESHOLD_DB
             )
             leadingTrimmedMs = trimmedLeadMs
-            if (trimmedSamples.size != rawDecoded.samples.size && file.name.lowercase().endsWith(".wav")) {
-                writeWavFile(file, trimmedSamples, rawDecoded.sampleRate)
+            val masteredSamples = if (isTtsGenerated) {
+                AudioMasteringDsp.masterDialogueClipPcm16(
+                    rawSamples = trimmedSamples,
+                    srcSampleRate = rawDecoded.sampleRate,
+                    targetSampleRate = MIX_SAMPLE_RATE,
+                    applyDeEsser = true,
+                    roomAmbienceWet = AudioMasteringDsp.DEFAULT_ROOM_AMBIENCE_WET,
+                    padMs = AudioMasteringDsp.DEFAULT_SILENCE_PAD_MS
+                )
+            } else {
+                trimmedSamples
             }
-            DecodedPcmAudio(rawDecoded.sampleRate, trimmedSamples)
+            if (file.name.lowercase().endsWith(".wav")) {
+                writeWavFile(file, masteredSamples, MIX_SAMPLE_RATE)
+            }
+            DecodedPcmAudio(MIX_SAMPLE_RATE, masteredSamples)
         } else {
             rawDecoded
         }
@@ -764,8 +777,12 @@ class AudioStudioEngine(private val context: Context) {
         characterPresetType: CharacterPresetType? = null,
         preferredFileName: String? = null
     ): Result<AudioAsset> = withContext(Dispatchers.IO) {
+        val direction = VoiceActingDirector.inferActingDirection(
+            rawDialogue = dialogueText,
+            globalLanguageTag = activeProjectLangCode ?: voiceProfile.ttsLanguageTag
+        )
         val processed = HindiTextProcessor.preprocessForTts(
-            rawText = dialogueText,
+            rawText = direction.fallbackText,
             voiceLanguageTag = voiceProfile.ttsLanguageTag,
             activeProjectLangCode = activeProjectLangCode
         )
@@ -777,6 +794,53 @@ class AudioStudioEngine(private val context: Context) {
             presetType = characterPresetType
         )
 
+        // Primary Engine: Acting-enabled Gemini TTS via Firebase AI Logic (no API key needed)
+        val geminiResult = GeminiTtsService.synthesizeLine(
+            rawDialogueText = dialogueText,
+            characterName = characterName,
+            gender = effectiveGender,
+            defaultStyle = com.example.model.VoiceActingStyle.NATURAL,
+            globalLanguageTag = activeProjectLangCode ?: voiceProfile.ttsLanguageTag
+        )
+        val geminiAudio = geminiResult.getOrNull()
+        if (geminiAudio != null && geminiAudio.pcm16Samples.isNotEmpty()) {
+            val mastered = AudioMasteringDsp.masterDialogueClipPcm16(
+                rawSamples = geminiAudio.pcm16Samples,
+                srcSampleRate = geminiAudio.sampleRate,
+                targetSampleRate = MIX_SAMPLE_RATE,
+                applyDeEsser = true,
+                roomAmbienceWet = AudioMasteringDsp.DEFAULT_ROOM_AMBIENCE_WET,
+                padMs = AudioMasteringDsp.DEFAULT_SILENCE_PAD_MS
+            )
+            val safeChar = characterName
+                .lowercase()
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .ifBlank { "voice" }
+            val fileName = preferredFileName?.takeIf { it.isNotBlank() }
+                ?: "${safeChar}_gemini_${System.currentTimeMillis() % 100000L}.wav"
+            val outFile = File(audioDir, fileName)
+            pcmCache.remove(outFile.absolutePath)
+            writeWavFile(outFile, mastered, MIX_SAMPLE_RATE)
+            val snippet = processed.displaySubtitleText.take(28).let {
+                if (processed.displaySubtitleText.length > 28) "$it…" else it
+            }
+            return@withContext Result.success(
+                analyzeLocalAudioFile(
+                    file = outFile,
+                    fileName = fileName,
+                    displayName = "$characterName: $snippet",
+                    category = AudioCategory.VOICE,
+                    assignedCharacterId = characterId,
+                    isTtsGenerated = true,
+                    generatedDialogueText = processed.displaySubtitleText,
+                    resolvedVoiceId = "gemini:${geminiAudio.voiceName}",
+                    trimSilenceForVoice = false
+                )
+            )
+        }
+
+        // Automatic Fallback: Offline device TTS
         ttsMutex.withLock {
             runCatching {
                 val tts = ensureTtsReady()
@@ -1245,6 +1309,47 @@ class AudioStudioEngine(private val context: Context) {
                     endTimeSec = endTimeSec,
                     handledUploadedSfxEventIds = handledUploadedSfxIds
                 )
+            }
+        }
+
+        // Layer loopable mood BGM with smooth Auto-Ducking (18% during dialogue, 60% in pauses)
+        // plus subtle scene ambience (birds, fountain water, night crickets, etc.)
+        val mixSettings = project.audioMixSettings
+        if (includeMusic && !anySolo) {
+            val dialogueWindows = project.timelineEvents
+                .filter { it.trackType == TrackType.DIALOGUE }
+                .map { it.startTimeSec to it.endTimeSec }
+            val rampSec = (mixSettings.duckRampMs / 1000f).coerceAtLeast(0.05f)
+            val resolvedAmbience = AudioMasteringDsp.resolveAmbienceForEnvironment(
+                configured = mixSettings.ambiencePreset,
+                env = project.activeEnvironment
+            )
+            val hasBgm = mixSettings.bgmMood != com.example.model.BgmMoodPreset.NONE && mixSettings.bgmVolume > 0.001f
+            val hasAmbience = resolvedAmbience != com.example.model.AmbiencePreset.OFF && mixSettings.ambienceVolume > 0.001f
+
+            if (hasBgm || hasAmbience) {
+                for (dst in 0 until totalFrames) {
+                    val timelineT = startTimeSec + dst.toFloat() / MIX_SAMPLE_RATE
+                    val tDouble = timelineT.toDouble()
+                    if (hasBgm) {
+                        val duckGain = if (mixSettings.autoDuckingEnabled) {
+                            AudioMasteringDsp.computeAutoDuckGain(
+                                timelineSec = timelineT,
+                                dialogueWindows = dialogueWindows,
+                                pauseGain = mixSettings.bgmVolume.coerceIn(0f, 1f),
+                                duckedGain = mixSettings.duckedBgmGain.coerceIn(0f, mixSettings.bgmVolume),
+                                rampSec = rampSec
+                            )
+                        } else {
+                            mixSettings.bgmVolume
+                        }
+                        mixFloat[dst] += AudioMasteringDsp.sampleBgmMood(mixSettings.bgmMood, tDouble) * duckGain * musicVolumeMultiplier
+                    }
+                    if (hasAmbience) {
+                        val sampleIdx = (timelineT * MIX_SAMPLE_RATE).toInt()
+                        mixFloat[dst] += AudioMasteringDsp.sampleAmbience(resolvedAmbience, tDouble, sampleIdx) * mixSettings.ambienceVolume
+                    }
+                }
             }
         }
 

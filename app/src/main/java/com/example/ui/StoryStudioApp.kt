@@ -74,6 +74,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -296,8 +297,12 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
                                             label = {
                                                 Text(
                                                     tab.label,
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.sp,
+                                                        letterSpacing = (-0.2).sp
+                                                    ),
                                                     maxLines = 1,
+                                                    softWrap = false,
                                                     overflow = TextOverflow.Clip
                                                 )
                                             },
@@ -483,9 +488,10 @@ private fun StudioTopToolbar(
             ) {
                 Text(
                     text = project.name,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                     color = StudioTextPrimary,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -493,6 +499,7 @@ private fun StudioTopToolbar(
                     style = MaterialTheme.typography.labelSmall,
                     color = statusColor,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -505,8 +512,8 @@ private fun StudioTopToolbar(
                 Icon(
                     Icons.AutoMirrored.Outlined.Undo,
                     contentDescription = "Undo",
-                    tint = if (state.canUndo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.35f),
-                    modifier = Modifier.size(19.dp)
+                    tint = if (state.canUndo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.55f),
+                    modifier = Modifier.size(20.dp)
                 )
             }
             IconButton(
@@ -517,7 +524,7 @@ private fun StudioTopToolbar(
                 Icon(
                     Icons.AutoMirrored.Outlined.Redo,
                     contentDescription = "Redo",
-                    tint = if (state.canRedo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.35f),
+                    tint = if (state.canRedo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.55f),
                     modifier = Modifier.size(19.dp)
                 )
             }

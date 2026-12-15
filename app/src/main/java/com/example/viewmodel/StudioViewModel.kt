@@ -692,7 +692,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     outlineThickness = 1.35f,
                     toonShadingIntensity = 0.85f,
                     shadowIntensity = 0.25f,
-                    flatShadingEnabled = true
+                    flatShadingEnabled = true,
+                    motionQuantizeFps = 0
+                )
+                AnimationStyle.SOFT_SMOOTH_3D -> cur.copy(
+                    animationStyle = style,
+                    outlinesEnabled = false,
+                    outlineThickness = 0.5f,
+                    toonShadingIntensity = 0.25f,
+                    shadowIntensity = 0.52f,
+                    lightingIntensity = 1.08f,
+                    flatShadingEnabled = false,
+                    motionQuantizeFps = 0
+                )
+                AnimationStyle.STOP_MOTION_12FPS -> cur.copy(
+                    animationStyle = style,
+                    outlinesEnabled = true,
+                    outlineThickness = 1.0f,
+                    toonShadingIntensity = 0.65f,
+                    shadowIntensity = 0.55f,
+                    flatShadingEnabled = true,
+                    motionQuantizeFps = 12
+                )
+                AnimationStyle.NEON_GLOW_3D -> cur.copy(
+                    animationStyle = style,
+                    outlinesEnabled = true,
+                    outlineThickness = 1.15f,
+                    outlineColorHex = "#22D3EE",
+                    toonShadingIntensity = 0.50f,
+                    shadowIntensity = 0.30f,
+                    lightingIntensity = 0.72f,
+                    flatShadingEnabled = false,
+                    motionQuantizeFps = 0
                 )
             }
             p.copy(styleConfig = next)

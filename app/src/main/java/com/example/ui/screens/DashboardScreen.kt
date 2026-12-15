@@ -150,8 +150,8 @@ fun DashboardScreen(
         modifier = modifier
             .fillMaxSize()
             .background(StudioBgPrimary),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Hero Header
         item {
@@ -164,9 +164,9 @@ fun DashboardScreen(
                             colors = listOf(Color(0xFF172038), StudioPanelBg, Color(0xFF1F1A36))
                         )
                     )
-                    .padding(18.dp)
+                    .padding(14.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -203,31 +203,46 @@ fun DashboardScreen(
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
                     ) {
                         Button(
                             onClick = { onCreateFromTemplate("blank") },
                             colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                             modifier = Modifier
+                                .weight(1f)
                                 .height(48.dp)
                                 .testTag("dashboard_new_project_button")
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_new_project), color = StudioBgPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = stringResource(R.string.action_new_project),
+                                color = StudioBgPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         OutlinedButton(
                             onClick = onImportProject,
                             border = BorderStroke(1.dp, StudioBorder),
                             shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("dashboard_import_button")
                         ) {
                             Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = StudioTextPrimary, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Import JSON", color = StudioTextPrimary)
+                            Text(
+                                text = "Import",
+                                color = StudioTextPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
                     OutlinedButton(
@@ -258,7 +273,7 @@ fun DashboardScreen(
                     items(quickTemplates, key = { it.id }) { tpl ->
                         Surface(
                             modifier = Modifier
-                                .width(172.dp)
+                                .width(164.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { onCreateFromTemplate(tpl.id) }
                                 .testTag("template_${tpl.id}"),
@@ -271,7 +286,7 @@ fun DashboardScreen(
                                     preset = tpl.env,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(86.dp)
+                                        .height(74.dp)
                                 )
                                 Column(
                                     modifier = Modifier.padding(10.dp),

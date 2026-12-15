@@ -68,6 +68,7 @@ import com.example.model.CharacterProfile
 import com.example.model.FacialExpression
 import com.example.model.PreviewQuality
 import com.example.model.StoryProject
+import com.example.model.TrackType
 import com.example.ui.components.CharacterLibraryDialog
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSelectChip
@@ -346,6 +347,28 @@ private fun ViewportActionStrip(
             )
         }
         item {
+            val currentAspect = project.exportSettings.resolution.aspectLabel
+            StudioSelectChip(
+                label = currentAspect,
+                selected = currentAspect == "9:16",
+                accent = StudioAccentPrimary,
+                onClick = {
+                    val nextAspect = when (currentAspect) {
+                        "9:16" -> "16:9"
+                        "16:9" -> "1:1"
+                        else -> "9:16"
+                    }
+                    val nextRes = com.example.model.ResolutionPreset.forAspectAndTier(
+                        nextAspect,
+                        project.exportSettings.resolution.qualityTier
+                    )
+                    viewModel.updateExportSettings(project.exportSettings.copy(resolution = nextRes))
+                    viewModel.showToast("Framing set to $nextAspect")
+                },
+                modifier = Modifier.testTag("viewport_aspect_ratio_chip")
+            )
+        }
+        item {
             val currentTier = project.exportSettings.resolution.qualityTier
             StudioSelectChip(
                 label = "Video: ${currentTier.shortBadge}",
@@ -472,31 +495,26 @@ private fun PlaybackTransportBar(
                     tint = if (state.isAudioMuted) StudioError else StudioAccentPrimary
                 )
             }
-            IconButton(
-                onClick = { viewModel.toggleAudioMute() },
-                modifier = Modifier.size(36.dp).testTag("transport_mute_button")
-            ) {
-                Icon(
-                    imageVector = if (state.isAudioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = if (state.isAudioMuted) "Unmute audio" else "Mute audio",
-                    tint = if (state.isAudioMuted) StudioError else StudioAccentPrimary
-                )
-            }
 
             Column(modifier = Modifier.weight(1f).padding(start = 6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = formatTimecode(state.playbackTimeSec),
                         style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = StudioAccentPrimary
+                        color = StudioAccentPrimary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = "${formatTimecode(project.totalDurationSec)} · ${state.playbackSpeed}x",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                         color = StudioTextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable {
                             val next = when (state.playbackSpeed) {
                                 1f -> 1.5f
@@ -507,16 +525,44 @@ private fun PlaybackTransportBar(
                         }
                     )
                 }
+                // Compact color-coded Scene / Camera / Dialogue mini-timeline strip
+                val totalDur = project.totalDurationSec.coerceAtLeast(1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(StudioElevatedPanel)
+                ) {
+                    project.timelineEvents.forEach { ev ->
+                        val color = when (ev.trackType) {
+                            TrackType.SCENE -> StudioAccentPrimary.copy(alpha = 0.65f)
+                            TrackType.CAMERA -> StudioAccentSecondary.copy(alpha = 0.65f)
+                            TrackType.DIALOGUE, TrackType.SUBTITLE -> StudioSuccess.copy(alpha = 0.72f)
+                            else -> return@forEach
+                        }
+                        val fracStart = (ev.startTimeSec / totalDur).coerceIn(0f, 1f)
+                        val fracWidth = (ev.durationSec / totalDur).coerceIn(0.015f, 1f - fracStart)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fracWidth)
+                                .height(10.dp)
+                                .align(Alignment.CenterStart)
+                                .padding(start = (fracStart * 180f).dp)
+                                .background(color)
+                        )
+                    }
+                }
                 Slider(
                     value = state.playbackTimeSec.coerceIn(0f, project.totalDurationSec),
                     onValueChange = { viewModel.seekTo(it) },
-                    valueRange = 0f..project.totalDurationSec.coerceAtLeast(1f),
+                    valueRange = 0f..totalDur,
                     colors = SliderDefaults.colors(
                         thumbColor = StudioAccentPrimary,
                         activeTrackColor = StudioAccentPrimary,
                         inactiveTrackColor = StudioElevatedPanel
                     ),
-                    modifier = Modifier.height(24.dp).testTag("playback_scrub_slider")
+                    modifier = Modifier.height(22.dp).testTag("playback_scrub_slider")
                 )
             }
         }
