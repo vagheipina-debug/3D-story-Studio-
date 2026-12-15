@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.opengl.GLSurfaceView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -89,14 +91,20 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StudioAccentPrimary
 import com.example.ui.theme.StudioAccentSecondary
 import com.example.ui.theme.StudioBgPrimary
+import com.example.ui.theme.StudioBgSecondary
 import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioBorderHighlight
 import com.example.ui.theme.StudioBorderStrong
 import com.example.ui.theme.StudioElevatedPanel
+import com.example.ui.theme.StudioGlassDark
 import com.example.ui.theme.StudioPanelBg
+import com.example.ui.theme.StudioStageGlow
 import com.example.ui.theme.StudioSuccess
+import com.example.ui.theme.StudioSurfaceTop
 import com.example.ui.theme.StudioTextMuted
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
+import androidx.compose.ui.graphics.Path
 
 @Composable
 fun StudioPanel(
@@ -105,13 +113,23 @@ fun StudioPanel(
     contentPadding: PaddingValues = PaddingValues(12.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val topSheen = if (containerColor == StudioPanelBg) StudioSurfaceTop else containerColor
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = containerColor,
-        border = BorderStroke(1.dp, StudioBorder)
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(listOf(StudioBorderStrong, StudioBorder))
+        ),
+        shadowElevation = 2.dp
     ) {
-        Column(modifier = Modifier.padding(contentPadding), content = content)
+        Column(
+            modifier = Modifier
+                .background(Brush.verticalGradient(listOf(topSheen, containerColor)))
+                .padding(contentPadding),
+            content = content
+        )
     }
 }
 
@@ -127,29 +145,44 @@ fun CollapsibleStudioSection(
     content: @Composable ColumnScope.() -> Unit
 ) {
     var expanded by remember(title) { mutableStateOf(initiallyExpanded) }
+    val topSheen = if (containerColor == StudioPanelBg) StudioSurfaceTop else containerColor
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = containerColor,
-        border = BorderStroke(1.dp, StudioBorder)
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(listOf(StudioBorderStrong, StudioBorder))
+        ),
+        shadowElevation = 2.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(topSheen, containerColor)))
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 50.dp)
                     .clickable { expanded = !expanded }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (icon != null) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = StudioAccentPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioAccentPrimary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StudioAccentPrimary.copy(alpha = 0.30f))
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = StudioAccentPrimary,
+                            modifier = Modifier.padding(6.dp).size(16.dp)
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -173,13 +206,13 @@ fun CollapsibleStudioSection(
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = StudioAccentPrimary.copy(alpha = 0.18f),
-                        border = BorderStroke(1.dp, StudioAccentPrimary.copy(alpha = 0.55f))
+                        border = BorderStroke(1.dp, StudioAccentPrimary.copy(alpha = 0.50f))
                     ) {
                         Text(
                             text = badge,
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = StudioTextPrimary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -214,10 +247,10 @@ fun StudioSectionTitle(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = StudioTextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -245,14 +278,30 @@ fun StudioSelectChip(
     icon: ImageVector? = null,
     accent: Color = StudioAccentPrimary
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.22f) else StudioElevatedPanel,
+        animationSpec = tween(160),
+        label = "chip_bg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) accent.copy(alpha = 0.90f) else StudioBorder,
+        animationSpec = tween(160),
+        label = "chip_border"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) StudioTextPrimary else StudioTextSecondary,
+        animationSpec = tween(160),
+        label = "chip_text"
+    )
+
     Surface(
         modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) accent.copy(alpha = 0.22f) else StudioElevatedPanel,
-        border = BorderStroke(1.dp, if (selected) accent else StudioBorder)
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(if (selected) 1.25.dp else 1.dp, borderColor)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp),
@@ -269,9 +318,12 @@ fun StudioSelectChip(
             }
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (selected) StudioTextPrimary else StudioTextSecondary,
-                maxLines = 1
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = textColor,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -293,18 +345,28 @@ fun StudioSliderRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = StudioTextSecondary)
-            Text(
-                text = valueDisplay,
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = StudioTextPrimary
-            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = StudioBgSecondary,
+                border = BorderStroke(1.dp, StudioBorder)
+            ) {
+                Text(
+                    text = valueDisplay,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = StudioTextPrimary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
             valueRange = valueRange,
             colors = SliderDefaults.colors(
-                thumbColor = StudioAccentPrimary,
+                thumbColor = StudioTextPrimary,
                 activeTrackColor = StudioAccentPrimary,
                 inactiveTrackColor = StudioElevatedPanel
             ),
@@ -411,7 +473,14 @@ fun StudioViewport3D(
 
     BoxWithConstraints(
         modifier = modifier
-            .background(StudioBgPrimary)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(StudioStageGlow, StudioBgPrimary, StudioBgPrimary)
+                )
+            )
+            .border(1.dp, StudioBorder, RoundedCornerShape(14.dp))
+            .padding(vertical = 4.dp, horizontal = 4.dp)
             .testTag("studio_3d_viewport"),
         contentAlignment = Alignment.Center
     ) {
@@ -424,8 +493,12 @@ fun StudioViewport3D(
 
         Box(
             modifier = frameModifier
-                .clip(RoundedCornerShape(10.dp))
-                .border(1.dp, StudioBorderStrong, RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
+                .border(
+                    width = 1.25.dp,
+                    brush = Brush.verticalGradient(listOf(StudioBorderHighlight, StudioBorderStrong)),
+                    shape = RoundedCornerShape(12.dp)
+                )
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         if (zoom != 1f) onPinchZoom(zoom)
@@ -438,21 +511,21 @@ fun StudioViewport3D(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // 9:16 Safe-Area Overlay Guides (Reels/Shorts UI safe zone)
+            // Toggleable Safe-Area Overlay Guides scaled for active aspect ratio (9:16 or 16:9)
             if (showSafeArea) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val insetX = size.width * 0.06f
-                    val insetTop = size.height * 0.10f
-                    val insetBottom = size.height * 0.18f
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.22f),
-                        topLeft = Offset(insetX, insetTop),
-                        size = Size(size.width - insetX * 2, size.height - insetTop - insetBottom),
-                        style = Stroke(width = 1.5f)
-                    )
-                }
                 if (resolution.aspectLabel == "9:16") {
                     ShortsSafeZoneOverlay()
+                } else {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val insetX = size.width * 0.05f
+                        val insetY = size.height * 0.08f
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.26f),
+                            topLeft = Offset(insetX, insetY),
+                            size = Size(size.width - insetX * 2, size.height - insetY * 2),
+                            style = Stroke(width = 1.5f)
+                        )
+                    }
                 }
             }
 
@@ -464,7 +537,7 @@ fun StudioViewport3D(
                 )
             }
 
-            // Clean Cinematic HUD Overlay
+            // Clean Cinematic HUD Overlay (Camera preset + single-line Aspect • Resolution badge)
             if (frame != null) {
                 Row(
                     modifier = Modifier
@@ -475,9 +548,10 @@ fun StudioViewport3D(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = Color(0xB80B0D12),
-                        border = BorderStroke(1.dp, StudioBorder)
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioGlassDark,
+                        border = BorderStroke(1.dp, StudioBorderStrong),
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -492,22 +566,19 @@ fun StudioViewport3D(
                             )
                             Text(
                                 text = frame.camera.label,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = StudioTextPrimary,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        HudBadge(text = frame.styleConfig.animationStyle.shortLabel)
-                        HudBadge(text = "${resolution.aspectLabel} · ${resolution.qualityTier.shortBadge}")
-                        HudBadge(
-                            text = if (isPlaying) "PLAY" else "READY",
-                            dotColor = if (isPlaying) StudioSuccess else StudioAccentSecondary
-                        )
-                    }
+                    HudBadge(
+                        text = "${resolution.aspectLabel} • ${resolution.qualityTier.shortBadge}",
+                        dotColor = if (isPlaying) StudioSuccess else StudioAccentPrimary
+                    )
                 }
             }
 
@@ -658,12 +729,12 @@ fun CharacterTurntable3D(
 @Composable
 fun HudBadge(text: String, dotColor: Color? = null) {
     Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = Color(0xB80B0D12),
-        border = BorderStroke(1.dp, StudioBorder)
+        shape = RoundedCornerShape(8.dp),
+        color = StudioGlassDark,
+        border = BorderStroke(1.dp, StudioBorderStrong)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -677,8 +748,13 @@ fun HudBadge(text: String, dotColor: Color? = null) {
             }
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = StudioTextPrimary
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = StudioTextPrimary,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -734,16 +810,151 @@ fun EnvironmentThumbnailCanvas(
     }
 
     Canvas(modifier = modifier) {
-        drawRect(Brush.verticalGradient(listOf(skyTop, skyBot)), size = Size(size.width, size.height * 0.65f))
-        drawRect(ground, topLeft = Offset(0f, size.height * 0.65f), size = Size(size.width, size.height * 0.35f))
-        // Stylized voxel skyline blocks
-        val bW = size.width * 0.18f
-        drawRect(accent.copy(alpha = 0.85f), topLeft = Offset(size.width * 0.12f, size.height * 0.32f), size = Size(bW, size.height * 0.33f))
-        drawRect(Color(0xFF1E2636), topLeft = Offset(size.width * 0.38f, size.height * 0.20f), size = Size(bW * 1.25f, size.height * 0.45f))
-        drawRect(accent.copy(alpha = 0.65f), topLeft = Offset(size.width * 0.68f, size.height * 0.38f), size = Size(bW * 1.1f, size.height * 0.27f))
-        // Glowing windows
-        drawRect(Color(0xFFFFE4A3), topLeft = Offset(size.width * 0.43f, size.height * 0.30f), size = Size(size.width * 0.05f, size.height * 0.08f))
-        drawRect(Color(0xFFFFE4A3), topLeft = Offset(size.width * 0.51f, size.height * 0.30f), size = Size(size.width * 0.05f, size.height * 0.08f))
+        val w = size.width
+        val h = size.height
+        val horizonY = h * 0.64f
+
+        // 1. Atmospheric sky gradient
+        drawRect(
+            brush = Brush.verticalGradient(listOf(skyTop, skyBot, skyBot.copy(alpha = 0.92f))),
+            size = Size(w, horizonY)
+        )
+
+        // 2. Soft celestial sun / moon halo
+        val sunCenter = Offset(w * 0.74f, h * 0.25f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White.copy(alpha = 0.45f), accent.copy(alpha = 0.22f), Color.Transparent),
+                center = sunCenter,
+                radius = w * 0.28f
+            ),
+            radius = w * 0.28f,
+            center = sunCenter
+        )
+        drawCircle(
+            color = Color(0xFFFFF4D6).copy(alpha = 0.88f),
+            radius = (w * 0.055f).coerceAtLeast(4f),
+            center = sunCenter
+        )
+
+        // 3. Distant atmospheric mountain / skyline silhouette
+        val hillPath = Path().apply {
+            moveTo(0f, horizonY)
+            lineTo(w * 0.18f, horizonY - h * 0.18f)
+            lineTo(w * 0.40f, horizonY - h * 0.08f)
+            lineTo(w * 0.64f, horizonY - h * 0.24f)
+            lineTo(w * 0.86f, horizonY - h * 0.11f)
+            lineTo(w, horizonY - h * 0.16f)
+            lineTo(w, horizonY)
+            close()
+        }
+        drawPath(hillPath, color = Color(0xFF0E1320).copy(alpha = 0.34f))
+
+        // 4. Stylized 3D extruded buildings (lit front face + shaded side face)
+        fun drawStyledBlock(xFrac: Float, topFrac: Float, widthFrac: Float, faceColor: Color, windows: Boolean) {
+            val bx = w * xFrac
+            val by = h * topFrac
+            val bw = w * widthFrac
+            val bh = horizonY - by
+            val sideW = bw * 0.24f
+            // Front lit face
+            drawRect(
+                brush = Brush.verticalGradient(listOf(faceColor, faceColor.copy(alpha = 0.72f))),
+                topLeft = Offset(bx, by),
+                size = Size(bw - sideW, bh)
+            )
+            // Shaded right depth face
+            drawRect(
+                color = Color(0xFF0B0E17).copy(alpha = 0.48f),
+                topLeft = Offset(bx + bw - sideW, by),
+                size = Size(sideW, bh)
+            )
+            // Top rim highlight
+            drawLine(
+                color = Color.White.copy(alpha = 0.35f),
+                start = Offset(bx, by),
+                end = Offset(bx + bw - sideW, by),
+                strokeWidth = 1.4f
+            )
+            if (windows && bh > 12f) {
+                val cols = 2
+                val rows = 3
+                val padX = (bw - sideW) * 0.18f
+                val cellW = ((bw - sideW) - padX * 3f) / cols
+                val cellH = (bh * 0.11f).coerceAtLeast(2.5f)
+                for (r in 0 until rows) {
+                    for (c in 0 until cols) {
+                        val wx = bx + padX + c * (cellW + padX)
+                        val wy = by + bh * (0.18f + r * 0.24f)
+                        if (wy + cellH < horizonY - 3f) {
+                            drawRect(
+                                color = Color(0xFFFFE7A8).copy(alpha = if ((r + c) % 2 == 0) 0.9f else 0.45f),
+                                topLeft = Offset(wx, wy),
+                                size = Size(cellW, cellH)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (preset == EnvironmentPreset.CUSTOM_EMPTY) {
+            // Minimalist 3D stage wireframe plinth for Blank Project
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(accent.copy(alpha = 0.35f), Color.Transparent),
+                    center = Offset(w * 0.5f, horizonY),
+                    radius = w * 0.42f
+                ),
+                radius = w * 0.42f,
+                center = Offset(w * 0.5f, horizonY)
+            )
+        } else {
+            drawStyledBlock(0.10f, 0.34f, 0.20f, accent.copy(alpha = 0.90f), windows = true)
+            drawStyledBlock(0.36f, 0.21f, 0.25f, Color(0xFF243047), windows = true)
+            drawStyledBlock(0.67f, 0.39f, 0.21f, accent.copy(alpha = 0.72f), windows = false)
+        }
+
+        // 5. Ground plane with depth gradient + subtle 3D perspective grid lines
+        drawRect(
+            brush = Brush.verticalGradient(listOf(ground, Color(0xFF0A0D14))),
+            topLeft = Offset(0f, horizonY),
+            size = Size(w, h - horizonY)
+        )
+        // Horizon glow line
+        drawLine(
+            color = accent.copy(alpha = 0.55f),
+            start = Offset(0f, horizonY),
+            end = Offset(w, horizonY),
+            strokeWidth = 1.4f
+        )
+        // Perspective ground grid lines receding to center vanishing point
+        val vanishX = w * 0.5f
+        for (i in -3..3) {
+            val bottomX = vanishX + i * (w * 0.22f)
+            drawLine(
+                color = Color.White.copy(alpha = 0.11f),
+                start = Offset(vanishX + i * (w * 0.045f), horizonY),
+                end = Offset(bottomX, h),
+                strokeWidth = 1f
+            )
+        }
+        drawLine(
+            color = Color.White.copy(alpha = 0.10f),
+            start = Offset(0f, horizonY + (h - horizonY) * 0.45f),
+            end = Offset(w, horizonY + (h - horizonY) * 0.45f),
+            strokeWidth = 1f
+        )
+
+        // 6. Subtle bottom cinema vignette for crisp foreground contrast
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color(0x55080A10)),
+                startY = h * 0.55f,
+                endY = h
+            ),
+            size = size
+        )
     }
 }
 

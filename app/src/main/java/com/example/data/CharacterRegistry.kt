@@ -223,7 +223,7 @@ object CharacterRegistry {
             .lowercase()
             .replace("-", "_")
             .replace(Regex("\\s+"), "_")
-            .replace(Regex("[^a-z0-9_]"), "")
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}_]"), "")
             .trim('_')
     }
 
@@ -231,7 +231,7 @@ object CharacterRegistry {
         val cleaned = raw.trim()
             .replace("-", "_")
             .replace(Regex("\\s+"), "_")
-            .replace(Regex("[^A-Za-z0-9_]"), "")
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}_]"), "")
             .trim('_')
         return cleaned.uppercase().ifBlank { "NPC" }
     }

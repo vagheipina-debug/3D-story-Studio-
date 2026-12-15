@@ -1,8 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,29 +30,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.AddAPhoto
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.outlined.VoiceOverOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,10 +62,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.engine3d.EvaluatedSceneFrame
 import com.example.model.AnimationState
 import com.example.model.AnimationStyle
@@ -81,10 +93,14 @@ import com.example.ui.theme.StudioAccentSecondary
 import com.example.ui.theme.StudioBgPrimary
 import com.example.ui.theme.StudioBgSecondary
 import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioBorderStrong
 import com.example.ui.theme.StudioElevatedPanel
 import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioGradientBlueStart
+import com.example.ui.theme.StudioGradientIndigoEnd
 import com.example.ui.theme.StudioPanelBg
 import com.example.ui.theme.StudioSuccess
+import com.example.ui.theme.StudioSurfaceTop
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
 import com.example.viewmodel.StudioDestination
@@ -109,12 +125,18 @@ fun StudioWorkspaceScreen(
     val project = state.activeProject ?: return
     var showInspectorSheet by remember { mutableStateOf(false) }
     var inspectorTab by remember { mutableStateOf(InspectorTab.STYLE) }
+    val previewResolution = remember(state.previewAspectRatio, project.exportSettings.resolution.qualityTier) {
+        com.example.model.ResolutionPreset.forAspectAndTier(
+            state.previewAspectRatio,
+            project.exportSettings.resolution.qualityTier
+        )
+    }
 
     if (state.fullscreenViewport) {
         Box(modifier = modifier.fillMaxSize().background(StudioBgPrimary)) {
             StudioViewport3D(
                 frame = evaluatedFrame,
-                resolution = project.exportSettings.resolution,
+                resolution = previewResolution,
                 previewQuality = project.previewQuality,
                 subtitleStyle = project.subtitleStyle,
                 showSafeArea = state.showSafeArea,
@@ -175,10 +197,17 @@ fun StudioWorkspaceScreen(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ViewportActionStrip(state, project, viewModel, showInspectorButton = false, onToggleInspector = {})
+                    ViewportActionStrip(
+                        state = state,
+                        project = project,
+                        viewModel = viewModel,
+                        showInspectorButton = false,
+                        isInspectorOpen = false,
+                        onToggleInspector = {}
+                    )
                     StudioViewport3D(
                         frame = evaluatedFrame,
-                        resolution = project.exportSettings.resolution,
+                        resolution = previewResolution,
                         previewQuality = project.previewQuality,
                         subtitleStyle = project.subtitleStyle,
                         showSafeArea = state.showSafeArea,
@@ -199,24 +228,25 @@ fun StudioWorkspaceScreen(
                 }
             }
         } else {
-            // Mobile-First Android Studio Layout: Large 9:16 Viewport + Transport + Collapsible Quick Inspector
+            // Mobile-First Android Studio Layout: Large 9:16 Viewport + Compact Transport + Contextual Toolbar
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ViewportActionStrip(
                     state = state,
                     project = project,
                     viewModel = viewModel,
                     showInspectorButton = true,
+                    isInspectorOpen = showInspectorSheet,
                     onToggleInspector = { showInspectorSheet = !showInspectorSheet }
                 )
 
                 StudioViewport3D(
                     frame = evaluatedFrame,
-                    resolution = project.exportSettings.resolution,
+                    resolution = previewResolution,
                     previewQuality = project.previewQuality,
                     subtitleStyle = project.subtitleStyle,
                     showSafeArea = state.showSafeArea,
@@ -224,7 +254,7 @@ fun StudioWorkspaceScreen(
                     onOrbitDrag = { dx, dy -> viewModel.orbitCameraBy(dx, dy) },
                     onPinchZoom = { z -> viewModel.zoomCameraBy(z) },
                     modifier = Modifier
-                        .weight(if (showInspectorSheet) 0.50f else 1f)
+                        .weight(if (showInspectorSheet) 0.54f else 1f)
                         .fillMaxWidth()
                 )
 
@@ -233,22 +263,24 @@ fun StudioWorkspaceScreen(
                 if (showInspectorSheet) {
                     StudioPanel(
                         modifier = Modifier
-                            .weight(0.50f)
+                            .weight(0.46f)
                             .fillMaxWidth(),
                         contentPadding = PaddingValues(10.dp)
                     ) {
                         InspectorContent(inspectorTab, { inspectorTab = it }, project, state, viewModel)
                     }
                 } else {
-                    // Quick Style, Pose, Actor & Camera strip directly under transport for instant mobile directing
+                    // Contextual Editing Toolbar — consistent heights, clear active borders, smooth horizontal scroll
                     LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        contentPadding = PaddingValues(vertical = 2.dp)
                     ) {
                         item {
                             StudioSelectChip(
                                 label = "Style & Toon",
-                                selected = inspectorTab == InspectorTab.STYLE && showInspectorSheet,
+                                selected = inspectorTab == InspectorTab.STYLE,
                                 accent = StudioAccentPrimary,
                                 onClick = {
                                     inspectorTab = InspectorTab.STYLE
@@ -260,7 +292,7 @@ fun StudioWorkspaceScreen(
                         item {
                             StudioSelectChip(
                                 label = "Poses",
-                                selected = inspectorTab == InspectorTab.ANIMATION && showInspectorSheet,
+                                selected = inspectorTab == InspectorTab.ANIMATION,
                                 accent = StudioAccentSecondary,
                                 onClick = {
                                     inspectorTab = InspectorTab.ANIMATION
@@ -273,6 +305,7 @@ fun StudioWorkspaceScreen(
                                 label = ch.name,
                                 selected = state.selectedCharacterId == ch.id,
                                 icon = Icons.Outlined.Person,
+                                accent = StudioAccentPrimary,
                                 onClick = {
                                     viewModel.selectCharacter(ch.id)
                                     inspectorTab = InspectorTab.ACTOR
@@ -283,7 +316,7 @@ fun StudioWorkspaceScreen(
                         item {
                             StudioSelectChip(
                                 label = if (state.manualCameraOverride) "Timeline Cam" else "Camera",
-                                selected = state.manualCameraOverride,
+                                selected = state.manualCameraOverride || inspectorTab == InspectorTab.CAMERA,
                                 icon = Icons.Outlined.Videocam,
                                 accent = StudioAccentSecondary,
                                 onClick = {
@@ -293,6 +326,18 @@ fun StudioWorkspaceScreen(
                                         inspectorTab = InspectorTab.CAMERA
                                         showInspectorSheet = true
                                     }
+                                }
+                            )
+                        }
+                        item {
+                            StudioSelectChip(
+                                label = "Scene",
+                                selected = inspectorTab == InspectorTab.SCENE,
+                                icon = Icons.Outlined.Landscape,
+                                accent = StudioAccentPrimary,
+                                onClick = {
+                                    inspectorTab = InspectorTab.SCENE
+                                    showInspectorSheet = true
                                 }
                             )
                         }
@@ -309,6 +354,7 @@ private fun ViewportActionStrip(
     project: StoryProject,
     viewModel: StudioViewModel,
     showInspectorButton: Boolean,
+    isInspectorOpen: Boolean,
     onToggleInspector: () -> Unit
 ) {
     LazyRow(
@@ -316,6 +362,26 @@ private fun ViewportActionStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        item {
+            StudioSelectChip(
+                label = state.previewAspectRatio,
+                selected = state.previewAspectRatio == "9:16",
+                icon = Icons.Outlined.AspectRatio,
+                accent = StudioAccentPrimary,
+                onClick = { viewModel.togglePreviewAspectRatio() },
+                modifier = Modifier.testTag("viewport_aspect_ratio_chip")
+            )
+        }
+        item {
+            StudioSelectChip(
+                label = "Safe",
+                selected = state.showSafeArea,
+                icon = Icons.Outlined.CropFree,
+                accent = StudioAccentSecondary,
+                onClick = { viewModel.toggleSafeArea() },
+                modifier = Modifier.testTag("viewport_safe_zone_chip")
+            )
+        }
         item {
             val activeStyle = project.styleConfig.animationStyle
             StudioSelectChip(
@@ -336,60 +402,6 @@ private fun ViewportActionStrip(
                 selected = state.showGrid,
                 icon = Icons.Outlined.GridOn,
                 onClick = { viewModel.toggleGrid() }
-            )
-        }
-        item {
-            StudioSelectChip(
-                label = "Safe",
-                selected = state.showSafeArea,
-                icon = Icons.Outlined.CropFree,
-                onClick = { viewModel.toggleSafeArea() }
-            )
-        }
-        item {
-            val currentAspect = project.exportSettings.resolution.aspectLabel
-            StudioSelectChip(
-                label = currentAspect,
-                selected = currentAspect == "9:16",
-                accent = StudioAccentPrimary,
-                onClick = {
-                    val nextAspect = when (currentAspect) {
-                        "9:16" -> "16:9"
-                        "16:9" -> "1:1"
-                        else -> "9:16"
-                    }
-                    val nextRes = com.example.model.ResolutionPreset.forAspectAndTier(
-                        nextAspect,
-                        project.exportSettings.resolution.qualityTier
-                    )
-                    viewModel.updateExportSettings(project.exportSettings.copy(resolution = nextRes))
-                    viewModel.showToast("Framing set to $nextAspect")
-                },
-                modifier = Modifier.testTag("viewport_aspect_ratio_chip")
-            )
-        }
-        item {
-            val currentTier = project.exportSettings.resolution.qualityTier
-            StudioSelectChip(
-                label = "Video: ${currentTier.shortBadge}",
-                selected = currentTier == com.example.model.VideoQualityTier.UHD_4K,
-                accent = StudioAccentSecondary,
-                onClick = {
-                    val tiers = com.example.model.VideoQualityTier.entries
-                    val nextTier = tiers[(currentTier.ordinal + 1) % tiers.size]
-                    val nextRes = com.example.model.ResolutionPreset.forAspectAndTier(
-                        project.exportSettings.resolution.aspectLabel,
-                        nextTier
-                    )
-                    viewModel.updateExportSettings(
-                        project.exportSettings.copy(
-                            resolution = nextRes,
-                            videoBitrateMbps = nextTier.recommendedBitrateMbps
-                        )
-                    )
-                    viewModel.showToast("Video output quality set to ${nextTier.label} (${nextRes.width}×${nextRes.height})")
-                },
-                modifier = Modifier.testTag("viewport_video_quality_chip")
             )
         }
         item {
@@ -416,9 +428,10 @@ private fun ViewportActionStrip(
         if (showInspectorButton) {
             item {
                 StudioSelectChip(
-                    label = "Inspector",
-                    selected = false,
+                    label = if (isInspectorOpen) "Close Tools" else "Inspector",
+                    selected = isInspectorOpen,
                     icon = Icons.Outlined.Tune,
+                    accent = StudioAccentPrimary,
                     onClick = onToggleInspector,
                     modifier = Modifier.testTag("toggle_inspector_button")
                 )
@@ -441,128 +454,272 @@ private fun PlaybackTransportBar(
     project: StoryProject,
     viewModel: StudioViewModel
 ) {
-    StudioPanel(
-        containerColor = StudioBgSecondary,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            IconButton(
-                onClick = { viewModel.stopPlayback() },
-                modifier = Modifier.size(38.dp).testTag("transport_stop_button")
-            ) {
-                Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = StudioTextSecondary)
-            }
-            IconButton(
-                onClick = { viewModel.stepFrame(-1) },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Outlined.SkipPrevious, contentDescription = "Previous frame", tint = StudioTextSecondary)
-            }
-            Surface(
-                shape = CircleShape,
-                color = StudioAccentPrimary,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable { viewModel.togglePlayPause() }
-                    .testTag("transport_play_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (state.isPlaying) "Pause" else "Play",
-                        tint = StudioBgPrimary
-                    )
-                }
-            }
-            IconButton(
-                onClick = { viewModel.stepFrame(1) },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(Icons.Outlined.SkipNext, contentDescription = "Next frame", tint = StudioTextSecondary)
-            }
-            IconButton(
-                onClick = { viewModel.toggleAudioMute() },
-                modifier = Modifier.size(36.dp).testTag("transport_mute_button")
-            ) {
-                Icon(
-                    imageVector = if (state.isAudioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = if (state.isAudioMuted) "Unmute audio" else "Mute audio",
-                    tint = if (state.isAudioMuted) StudioError else StudioAccentPrimary
-                )
-            }
+    val totalDur = project.totalDurationSec.coerceAtLeast(1f)
+    val progressFrac = (state.playbackTimeSec / totalDur).coerceIn(0f, 1f)
+    val voiceMuted = state.isAudioMuted || state.isVoiceMuted
+    val sfxMuted = state.isAudioMuted || state.isSfxMuted
 
-            Column(modifier = Modifier.weight(1f).padding(start = 6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = formatTimecode(state.playbackTimeSec),
-                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = StudioAccentPrimary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Text(
-                        text = "${formatTimecode(project.totalDurationSec)} · ${state.playbackSpeed}x",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                        color = StudioTextSecondary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.clickable {
-                            val next = when (state.playbackSpeed) {
-                                1f -> 1.5f
-                                1.5f -> 0.5f
-                                else -> 1f
-                            }
-                            viewModel.setPlaybackSpeed(next)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = StudioBgSecondary,
+        border = BorderStroke(
+            width = 1.dp,
+            brush = Brush.verticalGradient(listOf(StudioBorderStrong, StudioBorder))
+        ),
+        shadowElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(StudioSurfaceTop, StudioBgSecondary)))
+        ) {
+            // Sleek full-width Canvas mini-timeline & scrub bar along top edge
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(16.dp)
+                    .pointerInput(totalDur) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            viewModel.seekTo(frac * totalDur)
                         }
-                    )
-                }
-                // Compact color-coded Scene / Camera / Dialogue mini-timeline strip
-                val totalDur = project.totalDurationSec.coerceAtLeast(1f)
-                Box(
+                    }
+                    .pointerInput(totalDur) {
+                        detectHorizontalDragGestures { change, _ ->
+                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            viewModel.seekTo(frac * totalDur)
+                        }
+                    }
+                    .testTag("playback_scrub_slider")
+            ) {
+                Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(StudioElevatedPanel)
+                        .height(5.dp)
+                        .align(Alignment.Center)
+                        .padding(horizontal = 10.dp)
                 ) {
+                    val trackH = size.height
+                    val radius = CornerRadius(trackH / 2f, trackH / 2f)
+                    drawRoundRect(
+                        color = StudioElevatedPanel,
+                        size = size,
+                        cornerRadius = radius
+                    )
+                    // Subtle event markers along track
                     project.timelineEvents.forEach { ev ->
-                        val color = when (ev.trackType) {
-                            TrackType.SCENE -> StudioAccentPrimary.copy(alpha = 0.65f)
-                            TrackType.CAMERA -> StudioAccentSecondary.copy(alpha = 0.65f)
-                            TrackType.DIALOGUE, TrackType.SUBTITLE -> StudioSuccess.copy(alpha = 0.72f)
+                        val c = when (ev.trackType) {
+                            TrackType.SCENE -> StudioAccentPrimary.copy(alpha = 0.45f)
+                            TrackType.CAMERA -> StudioAccentSecondary.copy(alpha = 0.45f)
+                            TrackType.DIALOGUE, TrackType.SUBTITLE -> StudioSuccess.copy(alpha = 0.55f)
                             else -> return@forEach
                         }
-                        val fracStart = (ev.startTimeSec / totalDur).coerceIn(0f, 1f)
-                        val fracWidth = (ev.durationSec / totalDur).coerceIn(0.015f, 1f - fracStart)
+                        val sx = (ev.startTimeSec / totalDur).coerceIn(0f, 1f) * size.width
+                        val w = ((ev.durationSec / totalDur).coerceIn(0.01f, 1f) * size.width).coerceAtMost(size.width - sx)
+                        if (w > 1f) {
+                            drawRoundRect(
+                                color = c,
+                                topLeft = Offset(sx, 0f),
+                                size = Size(w, trackH),
+                                cornerRadius = radius
+                            )
+                        }
+                    }
+                    // Active playhead gradient fill + soft glow halo
+                    val playX = (progressFrac * size.width).coerceIn(0f, size.width)
+                    if (playX > 0f) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(listOf(StudioGradientBlueStart, StudioGradientIndigoEnd)),
+                            size = Size(playX, trackH),
+                            cornerRadius = radius
+                        )
+                    }
+                    drawCircle(
+                        color = StudioAccentPrimary.copy(alpha = 0.35f),
+                        radius = trackH * 1.55f,
+                        center = Offset(playX, trackH / 2f)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = trackH * 0.90f,
+                        center = Offset(playX, trackH / 2f)
+                    )
+                }
+            }
+
+            // Compact Single-Row Transport: [Timecode] [Stop] [Prev] [Play/Pause] [Next] [Voice] [SFX]
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .padding(horizontal = 8.dp)
+            ) {
+                val showAudioLabels = maxWidth >= 364.dp
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Tabular single-line timecode (tap cycles speed)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = StudioBgPrimary.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, StudioBorderStrong),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val next = when (state.playbackSpeed) {
+                                    1f -> 1.5f
+                                    1.5f -> 0.5f
+                                    else -> 1f
+                                }
+                                viewModel.setPlaybackSpeed(next)
+                            }
+                            .testTag("transport_timecode")
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = formatTimecode(state.playbackTimeSec),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFeatureSettings = "tnum",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = StudioAccentPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
+                    // Core Transport Controls
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        IconButton(
+                            onClick = { viewModel.stopPlayback() },
+                            modifier = Modifier.size(36.dp).testTag("transport_stop_button")
+                        ) {
+                            Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = StudioTextSecondary, modifier = Modifier.size(19.dp))
+                        }
+                        IconButton(
+                            onClick = { viewModel.stepFrame(-1) },
+                            modifier = Modifier.size(36.dp).testTag("transport_prev_button")
+                        ) {
+                            Icon(Icons.Outlined.SkipPrevious, contentDescription = "Previous frame", tint = StudioTextSecondary, modifier = Modifier.size(20.dp))
+                        }
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(fracWidth)
-                                .height(10.dp)
-                                .align(Alignment.CenterStart)
-                                .padding(start = (fracStart * 180f).dp)
-                                .background(color)
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(StudioGradientBlueStart, StudioGradientIndigoEnd))
+                                )
+                                .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                .clickable { viewModel.togglePlayPause() }
+                                .testTag("transport_play_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (state.isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.stepFrame(1) },
+                            modifier = Modifier.size(36.dp).testTag("transport_next_button")
+                        ) {
+                            Icon(Icons.Outlined.SkipNext, contentDescription = "Next frame", tint = StudioTextSecondary, modifier = Modifier.size(20.dp))
+                        }
+                    }
+
+                    // Independent Voice & SFX Mute Controls
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        TransportAudioToggleChip(
+                            label = if (showAudioLabels) "Voice" else null,
+                            muted = voiceMuted,
+                            activeIcon = Icons.Outlined.RecordVoiceOver,
+                            mutedIcon = Icons.Outlined.VoiceOverOff,
+                            activeAccent = StudioAccentPrimary,
+                            contentDescription = if (voiceMuted) "Unmute voice dialogue" else "Mute voice dialogue",
+                            onClick = { viewModel.toggleVoiceMute() },
+                            modifier = Modifier.testTag("transport_voice_toggle")
+                        )
+                        TransportAudioToggleChip(
+                            label = if (showAudioLabels) "SFX" else null,
+                            muted = sfxMuted,
+                            activeIcon = Icons.Outlined.GraphicEq,
+                            mutedIcon = Icons.AutoMirrored.Filled.VolumeOff,
+                            activeAccent = StudioAccentSecondary,
+                            contentDescription = if (sfxMuted) "Unmute sound effects" else "Mute sound effects",
+                            onClick = { viewModel.toggleSfxMute() },
+                            modifier = Modifier.testTag("transport_sfx_toggle")
                         )
                     }
                 }
-                Slider(
-                    value = state.playbackTimeSec.coerceIn(0f, project.totalDurationSec),
-                    onValueChange = { viewModel.seekTo(it) },
-                    valueRange = 0f..totalDur,
-                    colors = SliderDefaults.colors(
-                        thumbColor = StudioAccentPrimary,
-                        activeTrackColor = StudioAccentPrimary,
-                        inactiveTrackColor = StudioElevatedPanel
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransportAudioToggleChip(
+    label: String?,
+    muted: Boolean,
+    activeIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    mutedIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    activeAccent: androidx.compose.ui.graphics.Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accent by animateColorAsState(
+        targetValue = if (muted) StudioError else activeAccent,
+        animationSpec = tween(160),
+        label = "audio_chip_accent"
+    )
+    Surface(
+        shape = RoundedCornerShape(9.dp),
+        color = accent.copy(alpha = if (muted) 0.16f else 0.20f),
+        border = BorderStroke(1.dp, accent.copy(alpha = if (muted) 0.75f else 0.58f)),
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = if (label != null) 8.dp else 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (muted) mutedIcon else activeIcon,
+                contentDescription = contentDescription,
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
+            if (label != null) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold
                     ),
-                    modifier = Modifier.height(22.dp).testTag("playback_scrub_slider")
+                    color = if (muted) StudioError else StudioTextPrimary,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

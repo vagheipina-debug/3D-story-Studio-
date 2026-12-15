@@ -5,6 +5,9 @@
         android:glEsVersion="0x00020000"
         android:required="true" />
 
+    <!-- Network access for Firebase AI Logic (Gemini TTS) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Microphone for local voice-line recording & amplitude lip-sync -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 

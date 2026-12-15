@@ -22,8 +22,16 @@ val StudioTextPrimary = Color(0xFFF5F7FC)
 val StudioTextSecondary = Color(0xFFA0A9BA)
 val StudioTextMuted = Color(0xFF687386)
 
-val StudioBorder = Color(0x14FFFFFF) // rgba(255,255,255,0.08)
-val StudioBorderStrong = Color(0x26FFFFFF)
+val StudioBorder = Color(0x18FFFFFF) // rgba(255,255,255,0.09)
+val StudioBorderStrong = Color(0x2EFFFFFF)
+val StudioBorderHighlight = Color(0x33FFFFFF)
+
+// Elevated sheen & cinematic accents
+val StudioSurfaceTop = Color(0xFF1D2434)
+val StudioGlassDark = Color(0xCC0A0D14)
+val StudioGradientBlueStart = Color(0xFF5A80FF)
+val StudioGradientIndigoEnd = Color(0xFF886BFF)
+val StudioStageGlow = Color(0x265A80FF)
 
 // Track colors for Multi-Track Timeline
 val TrackSceneColor = Color(0xFF38BDF8)

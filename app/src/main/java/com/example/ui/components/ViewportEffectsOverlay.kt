@@ -122,15 +122,17 @@ fun ShortsSafeZoneOverlay(modifier: Modifier = Modifier) {
             drawLine(guideColor, Offset(right, top), Offset(right, bottom), strokeWidth = 2f, pathEffect = dash)
         }
         Text(
-            text = "9:16 SAFE ZONE",
-            color = Color(0xDDFFE600),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
+            text = "SAFE ZONE",
+            color = Color(0xAAFFE600),
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 12.dp, top = 8.dp)
-                .border(1.dp, Color(0x88FFE600), RoundedCornerShape(4.dp))
-                .padding(horizontal = 6.dp, vertical = 2.dp)
+                .padding(start = 10.dp, top = 36.dp)
+                .border(1.dp, Color(0x66FFE600), RoundedCornerShape(4.dp))
+                .padding(horizontal = 5.dp, vertical = 1.dp)
         )
     }
 }

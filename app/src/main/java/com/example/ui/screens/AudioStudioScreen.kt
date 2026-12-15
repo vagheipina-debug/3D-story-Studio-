@@ -239,87 +239,85 @@ fun AudioStudioScreen(
         // Imported / Script Dialogue Lines with 1-tap Link Audio or TTS
         val subtitleEvents = project.timelineEvents.filter { it.trackType == TrackType.SUBTITLE && !it.subtitleText.isNullOrBlank() }
         if (subtitleEvents.isNotEmpty()) {
-            item {
+            val dialogueEvents = project.timelineEvents.filter {
+                it.trackType == TrackType.DIALOGUE && !it.audioFileName.isNullOrBlank()
+            }
+            item(key = "dialogue_lines_header") {
                 StudioPanel {
                     StudioSectionTitle(
                         title = "Timeline Dialogue Lines (${subtitleEvents.size})",
                         subtitle = "Link an audio file or generate offline TTS for any line"
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        subtitleEvents.take(8).forEach { sub ->
-                            val linkedAudio = project.timelineEvents.firstOrNull { dlg ->
-                                dlg.trackType == TrackType.DIALOGUE &&
-                                    kotlin.math.abs(dlg.startTimeSec - sub.startTimeSec) < 0.25f &&
-                                    dlg.characterName == sub.characterName &&
-                                    !dlg.audioFileName.isNullOrBlank()
-                            }?.audioFileName
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = StudioBgSecondary,
-                                border = BorderStroke(1.dp, StudioBorder),
-                                modifier = Modifier.fillMaxWidth()
+                }
+            }
+            items(subtitleEvents, key = { "dialogue_line_${it.id}" }) { sub ->
+                val linkedAudio = dialogueEvents.firstOrNull { dlg ->
+                    kotlin.math.abs(dlg.startTimeSec - sub.startTimeSec) < 0.25f &&
+                        dlg.characterName == sub.characterName
+                }?.audioFileName
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioBgSecondary,
+                    border = BorderStroke(1.dp, StudioBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = sub.characterName ?: "ACTOR",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = StudioAccentPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${"%.1f".format(sub.startTimeSec)}s – ${"%.1f".format(sub.endTimeSec)}s",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = StudioTextMuted
+                            )
+                        }
+                        Text(
+                            text = sub.subtitleText.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioTextPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = linkedAudio?.let { "Linked: $it" } ?: "No audio linked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (linkedAudio != null) StudioSuccess else StudioWarning,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { viewModel.generateTtsForTimelineLine(sub.id) },
+                                enabled = !state.isGeneratingTts,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp)
                             ) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = sub.characterName ?: "ACTOR",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = StudioAccentPrimary,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "${"%.1f".format(sub.startTimeSec)}s – ${"%.1f".format(sub.endTimeSec)}s",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                            color = StudioTextMuted
-                                        )
-                                    }
-                                    Text(
-                                        text = sub.subtitleText.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = StudioTextPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = linkedAudio?.let { "Linked: $it" } ?: "No audio linked",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (linkedAudio != null) StudioSuccess else StudioWarning,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        TextButton(
-                                            onClick = { viewModel.generateTtsForTimelineLine(sub.id) },
-                                            enabled = !state.isGeneratingTts,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(34.dp)
-                                        ) {
-                                            Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(14.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("TTS", color = StudioAccentSecondary, style = MaterialTheme.typography.labelSmall)
-                                        }
-                                        TextButton(
-                                            onClick = { linkTargetEventId = sub.id },
-                                            enabled = project.audioAssets.isNotEmpty(),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(34.dp)
-                                        ) {
-                                            Icon(Icons.Outlined.Link, contentDescription = null, tint = StudioAccentPrimary, modifier = Modifier.size(14.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Link", color = StudioAccentPrimary, style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
+                                Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("TTS", color = StudioAccentSecondary, style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(
+                                onClick = { linkTargetEventId = sub.id },
+                                enabled = project.audioAssets.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(Icons.Outlined.Link, contentDescription = null, tint = StudioAccentPrimary, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Link", color = StudioAccentPrimary, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }

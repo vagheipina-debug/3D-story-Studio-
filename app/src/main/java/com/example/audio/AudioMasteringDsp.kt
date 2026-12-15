@@ -171,6 +171,158 @@ object AudioMasteringDsp {
     }
 
     /**
+     * Pre-sorted, merged disjoint dialogue windows for O(log N) binary search
+     * and O(1) amortized sequential lookup during 48 kHz audio mixing.
+     */
+    class IndexedDialogueWindows internal constructor(
+        val starts: FloatArray,
+        val ends: FloatArray
+    ) {
+        val size: Int get() = starts.size
+        fun isEmpty(): Boolean = starts.isEmpty()
+
+        /** O(log N) check whether [timelineSec] falls inside any dialogue window. */
+        fun contains(timelineSec: Float): Boolean {
+            if (starts.isEmpty()) return false
+            val idx = findWindowIndex(timelineSec)
+            if (idx in starts.indices && timelineSec >= starts[idx] && timelineSec <= ends[idx]) return true
+            val prev = idx - 1
+            return prev >= 0 && timelineSec >= starts[prev] && timelineSec <= ends[prev]
+        }
+
+        /** Returns the first index whose start >= [timelineSec] (or [size] if none). */
+        internal fun findWindowIndex(timelineSec: Float): Int {
+            var lo = 0
+            var hi = starts.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (starts[mid] < timelineSec) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+    }
+
+    /**
+     * Sorts and merges overlapping/adjacent dialogue windows once so per-sample ducking
+     * never linearly scans the full dialogue list at 48,000 samples/sec.
+     */
+    fun indexDialogueWindows(dialogueWindows: List<Pair<Float, Float>>): IndexedDialogueWindows {
+        if (dialogueWindows.isEmpty()) return IndexedDialogueWindows(FloatArray(0), FloatArray(0))
+        val valid = dialogueWindows
+            .filter { it.second >= it.first }
+            .sortedBy { it.first }
+        if (valid.isEmpty()) return IndexedDialogueWindows(FloatArray(0), FloatArray(0))
+
+        val mergedStarts = ArrayList<Float>(valid.size)
+        val mergedEnds = ArrayList<Float>(valid.size)
+        var curStart = valid[0].first
+        var curEnd = valid[0].second
+        for (i in 1 until valid.size) {
+            val (s, e) = valid[i]
+            if (s <= curEnd) {
+                if (e > curEnd) curEnd = e
+            } else {
+                mergedStarts.add(curStart)
+                mergedEnds.add(curEnd)
+                curStart = s
+                curEnd = e
+            }
+        }
+        mergedStarts.add(curStart)
+        mergedEnds.add(curEnd)
+
+        val startsArr = FloatArray(mergedStarts.size) { mergedStarts[it] }
+        val endsArr = FloatArray(mergedEnds.size) { mergedEnds[it] }
+        return IndexedDialogueWindows(startsArr, endsArr)
+    }
+
+    /**
+     * Evaluates smooth auto-ducked BGM gain at timeline time [timelineSec] in O(log N)
+     * using pre-sorted merged [indexedWindows].
+     */
+    fun computeAutoDuckGain(
+        timelineSec: Float,
+        indexedWindows: IndexedDialogueWindows,
+        pauseGain: Float = DEFAULT_BGM_PAUSE_GAIN,
+        duckedGain: Float = DEFAULT_DUCKED_BGM_GAIN,
+        rampSec: Float = 0.15f
+    ): Float {
+        if (indexedWindows.isEmpty()) return pauseGain
+        val ramp = rampSec.coerceAtLeast(0.01f)
+        val idx = indexedWindows.findWindowIndex(timelineSec)
+        return evaluateDuckFactorAround(timelineSec, indexedWindows, idx, pauseGain, duckedGain, ramp)
+    }
+
+    /**
+     * O(1) amortized sequential evaluator for monotonic [timelineSec] scans across a 48 kHz slice.
+     * Caller maintains a single-element [cursor] array initialized to `intArrayOf(0)` (or seeded via binary search).
+     */
+    fun computeAutoDuckGainSequential(
+        timelineSec: Float,
+        indexedWindows: IndexedDialogueWindows,
+        cursor: IntArray,
+        pauseGain: Float = DEFAULT_BGM_PAUSE_GAIN,
+        duckedGain: Float = DEFAULT_DUCKED_BGM_GAIN,
+        rampSec: Float = 0.15f
+    ): Float {
+        val count = indexedWindows.size
+        if (count == 0) return pauseGain
+        val ramp = rampSec.coerceAtLeast(0.01f)
+        val ends = indexedWindows.ends
+        var c = cursor[0].coerceIn(0, count)
+        while (c < count && timelineSec > ends[c] + ramp) {
+            c++
+        }
+        cursor[0] = c
+        return evaluateDuckFactorAround(timelineSec, indexedWindows, c, pauseGain, duckedGain, ramp)
+    }
+
+    private fun evaluateDuckFactorAround(
+        timelineSec: Float,
+        indexedWindows: IndexedDialogueWindows,
+        idx: Int,
+        pauseGain: Float,
+        duckedGain: Float,
+        ramp: Float
+    ): Float {
+        val starts = indexedWindows.starts
+        val ends = indexedWindows.ends
+        val count = starts.size
+        var minFactor = 1f
+
+        // Check previous interval (covers inside-window or trailing release ramp)
+        val prev = idx - 1
+        if (prev >= 0 && prev < count) {
+            val s = starts[prev]
+            val e = ends[prev]
+            val f = when {
+                timelineSec in s..e -> 0f
+                timelineSec > e && timelineSec <= e + ramp -> (timelineSec - e) / ramp
+                timelineSec < s && timelineSec >= s - ramp -> (s - timelineSec) / ramp
+                else -> 1f
+            }
+            if (f <= 0f) return duckedGain
+            if (f < minFactor) minFactor = f
+        }
+
+        // Check current/next interval (covers leading attack ramp or inside-window)
+        if (idx in 0 until count) {
+            val s = starts[idx]
+            val e = ends[idx]
+            val f = when {
+                timelineSec in s..e -> 0f
+                timelineSec < s && timelineSec >= s - ramp -> (s - timelineSec) / ramp
+                timelineSec > e && timelineSec <= e + ramp -> (timelineSec - e) / ramp
+                else -> 1f
+            }
+            if (f <= 0f) return duckedGain
+            if (f < minFactor) minFactor = f
+        }
+
+        return duckedGain + (pauseGain - duckedGain) * minFactor.coerceIn(0f, 1f)
+    }
+
+    /**
      * Evaluates smooth auto-ducked BGM gain at timeline time [timelineSec]:
      * - Lowers to [duckedGain] (default 0.18f = 18%) during active dialogue
      * - Swells smoothly to [pauseGain] (default 0.60f = 60%) during pauses
@@ -184,19 +336,13 @@ object AudioMasteringDsp {
         rampSec: Float = 0.15f
     ): Float {
         if (dialogueWindows.isEmpty()) return pauseGain
-        val ramp = rampSec.coerceAtLeast(0.01f)
-        var minFactor = 1f
-        for ((start, end) in dialogueWindows) {
-            val factor = when {
-                timelineSec in start..end -> 0f
-                timelineSec in (start - ramp)..start -> (start - timelineSec) / ramp
-                timelineSec in end..(end + ramp) -> (timelineSec - end) / ramp
-                else -> 1f
-            }
-            if (factor < minFactor) minFactor = factor
-            if (minFactor <= 0f) return duckedGain
-        }
-        return duckedGain + (pauseGain - duckedGain) * minFactor.coerceIn(0f, 1f)
+        return computeAutoDuckGain(
+            timelineSec = timelineSec,
+            indexedWindows = indexDialogueWindows(dialogueWindows),
+            pauseGain = pauseGain,
+            duckedGain = duckedGain,
+            rampSec = rampSec
+        )
     }
 
     /**

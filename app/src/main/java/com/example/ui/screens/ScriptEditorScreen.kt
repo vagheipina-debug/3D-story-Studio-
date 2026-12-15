@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
@@ -89,6 +92,8 @@ import com.example.ui.theme.StudioBgPrimary
 import com.example.ui.theme.StudioBgSecondary
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioGradientBlueStart
+import com.example.ui.theme.StudioGradientIndigoEnd
 import com.example.ui.theme.StudioPanelBg
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioTextMuted
@@ -183,20 +188,35 @@ fun ScriptEditorScreen(
                 onClick = { showSplitPreview = !showSplitPreview }
             )
 
-            Button(
-                onClick = {
-                    viewModel.compileScriptToTimeline()
-                    viewModel.navigateTo(StudioDestination.STUDIO)
-                    viewModel.startPlayback()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp).testTag("compile_and_play_button")
+            Box(
+                modifier = Modifier
+                    .height(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.horizontalGradient(listOf(StudioGradientBlueStart, StudioGradientIndigoEnd)))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        viewModel.compileScriptToTimeline()
+                        viewModel.navigateTo(StudioDestination.STUDIO)
+                        viewModel.startPlayback()
+                    }
+                    .padding(horizontal = 12.dp)
+                    .testTag("compile_and_play_button"),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = StudioBgPrimary, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Compile", color = StudioBgPrimary, style = MaterialTheme.typography.labelLarge)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "Compile",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 
@@ -321,12 +341,18 @@ fun ScriptEditorScreen(
 
         // Optional Live Split 3D Preview
         if (showSplitPreview) {
+            val splitPreviewRes = remember(state.previewAspectRatio, project.exportSettings.resolution.qualityTier) {
+                com.example.model.ResolutionPreset.forAspectAndTier(
+                    state.previewAspectRatio,
+                    project.exportSettings.resolution.qualityTier
+                )
+            }
             StudioViewport3D(
                 frame = evaluatedFrame,
-                resolution = project.exportSettings.resolution,
+                resolution = splitPreviewRes,
                 previewQuality = project.previewQuality,
                 subtitleStyle = project.subtitleStyle,
-                showSafeArea = false,
+                showSafeArea = state.showSafeArea,
                 isPlaying = state.isPlaying,
                 onOrbitDrag = { dx, dy -> viewModel.orbitCameraBy(dx, dy) },
                 onPinchZoom = { z -> viewModel.zoomCameraBy(z) },
@@ -334,7 +360,7 @@ fun ScriptEditorScreen(
             )
         }
 
-        // Syntax-Highlighted Screenplay Editor supporting 100 to 1000+ Numbered Lines smoothly
+        // Syntax-Highlighted Screenplay Editor supporting 100 to 4000+ Numbered Lines smoothly
         Surface(
             modifier = Modifier
                 .weight(1f)
@@ -344,7 +370,7 @@ fun ScriptEditorScreen(
             border = BorderStroke(1.dp, StudioBorder)
         ) {
             val scrollState = rememberScrollState()
-            val capacityTiers = remember { listOf(100, 250, 500, 1000) }
+            val capacityTiers = remember { listOf(100, 250, 500, 1000, 2000, 4000) }
             var selectedLineCapacity by remember { mutableIntStateOf(100) }
             val lineCount = remember(textFieldValue.text) {
                 if (textFieldValue.text.isEmpty()) 1 else textFieldValue.text.count { it == '\n' } + 1
@@ -353,27 +379,47 @@ fun ScriptEditorScreen(
             val errorLines = remember(state.diagnostics) {
                 state.diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }.map { it.lineNumber }.toSet()
             }
+            // Span-coalesced gutter text so up to 4000+ numbered lines render with minimal span overhead
             val gutterText = remember(visibleLineCount, lineCount, errorLines) {
                 buildAnnotatedString {
                     val activeStyle = SpanStyle(color = StudioTextSecondary)
                     val mutedStyle = SpanStyle(color = StudioTextMuted.copy(alpha = 0.45f))
                     val errorStyle = SpanStyle(color = StudioError, fontWeight = FontWeight.Bold)
-                    for (lineNo in 1..visibleLineCount) {
-                        val style = when {
-                            lineNo in errorLines -> errorStyle
-                            lineNo <= lineCount -> activeStyle
-                            else -> mutedStyle
-                        }
+                    val activeLimit = minOf(lineCount, visibleLineCount)
+                    var runStart = 1
+                    fun flushRun(from: Int, to: Int, style: SpanStyle, appendTrailingNewline: Boolean) {
+                        if (from > to) return
                         withStyle(style) {
-                            append(lineNo.toString())
+                            for (n in from..to) {
+                                append(n.toString())
+                                if (n < to || appendTrailingNewline) append('\n')
+                            }
                         }
-                        if (lineNo < visibleLineCount) append('\n')
+                    }
+                    // Active lines (highlighting any error lines in red)
+                    var cur = 1
+                    while (cur <= activeLimit) {
+                        if (cur in errorLines) {
+                            if (runStart < cur) {
+                                flushRun(runStart, cur - 1, activeStyle, appendTrailingNewline = true)
+                            }
+                            flushRun(cur, cur, errorStyle, appendTrailingNewline = cur < visibleLineCount)
+                            runStart = cur + 1
+                        }
+                        cur++
+                    }
+                    if (runStart <= activeLimit) {
+                        flushRun(runStart, activeLimit, activeStyle, appendTrailingNewline = activeLimit < visibleLineCount)
+                    }
+                    // Remaining capacity lines in a single muted span (fast even at 4000 lines)
+                    if (activeLimit < visibleLineCount) {
+                        flushRun(activeLimit + 1, visibleLineCount, mutedStyle, appendTrailingNewline = false)
                     }
                 }
             }
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Editor Mini Header: Line Count, 100-1000 Line Capacity Switcher, Paste & Clear
+                // Editor Mini Header: Line Count, 100-4000 Line Capacity Switcher, Paste & Clear
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -389,23 +435,27 @@ fun ScriptEditorScreen(
                         Text(
                             text = "$lineCount / $visibleLineCount L",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                            color = StudioTextSecondary
+                            color = StudioTextSecondary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         TextButton(
                             onClick = {
                                 val nextIdx = (capacityTiers.indexOf(selectedLineCapacity) + 1) % capacityTiers.size
                                 selectedLineCapacity = capacityTiers[nextIdx]
-                                viewModel.showToast("Editor lines set to $selectedLineCapacity (auto-expands beyond 1000)")
+                                viewModel.showToast("Editor lines set to $selectedLineCapacity (supports up to 4000+ lines)")
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
-                                .height(32.dp)
+                                .height(34.dp)
                                 .testTag("script_line_capacity_button")
                         ) {
                             Text(
                                 text = "Lines: $selectedLineCapacity ▾",
                                 color = StudioAccentSecondary,
-                                style = MaterialTheme.typography.labelMedium
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -423,7 +473,7 @@ fun ScriptEditorScreen(
                                     viewModel.updateScriptText(clean)
                                     val pastedLines = clean.count { it == '\n' } + 1
                                     if (pastedLines > selectedLineCapacity) {
-                                        selectedLineCapacity = capacityTiers.firstOrNull { it >= pastedLines } ?: 1000
+                                        selectedLineCapacity = capacityTiers.firstOrNull { it >= pastedLines } ?: 4000
                                     }
                                     viewModel.showToast("Pasted $pastedLines script lines")
                                 } else {
@@ -431,7 +481,7 @@ fun ScriptEditorScreen(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(32.dp).testTag("script_paste_button")
+                            modifier = Modifier.height(34.dp).testTag("script_paste_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ContentPaste,
@@ -440,7 +490,7 @@ fun ScriptEditorScreen(
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("Paste", color = StudioAccentPrimary, style = MaterialTheme.typography.labelMedium)
+                            Text("Paste", color = StudioAccentPrimary, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                         TextButton(
                             onClick = {
@@ -449,7 +499,7 @@ fun ScriptEditorScreen(
                                 viewModel.showToast("Cleared script editor")
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(32.dp).testTag("script_clear_button")
+                            modifier = Modifier.height(34.dp).testTag("script_clear_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteSweep,
@@ -458,7 +508,7 @@ fun ScriptEditorScreen(
                                 modifier = Modifier.size(15.dp)
                             )
                             Spacer(Modifier.width(4.dp))
-                            Text("Clear", color = StudioTextSecondary, style = MaterialTheme.typography.labelMedium)
+                            Text("Clear", color = StudioTextSecondary, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -471,7 +521,7 @@ fun ScriptEditorScreen(
                         .verticalScroll(scrollState)
                         .padding(10.dp)
                 ) {
-                    // Single-Text high-performance line number gutter (supports 100 to 1000+ lines with zero jank)
+                    // Single-Text high-performance line number gutter (supports 100 to 4000+ lines smoothly)
                     Text(
                         text = gutterText,
                         style = TextStyle(
@@ -481,7 +531,7 @@ fun ScriptEditorScreen(
                             textAlign = TextAlign.End
                         ),
                         modifier = Modifier
-                            .width(48.dp)
+                            .width(56.dp)
                             .padding(end = 8.dp)
                     )
 

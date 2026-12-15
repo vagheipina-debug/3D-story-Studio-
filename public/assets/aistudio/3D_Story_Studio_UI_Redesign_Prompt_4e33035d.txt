@@ -1,0 +1,318 @@
+3D STORY STUDIO — PROFESSIONAL MOBILE UI/UX REDESIGN & RESPONSIVENESS UPGRADE
+
+Act as a Senior Mobile UI/UX Designer, Frontend Architect, and
+Professional Video Editing Application Designer.
+
+I have an existing application called 3D Story Studio. I want you to
+redesign and improve its complete mobile UI/UX to make it look and feel
+like a professional 3D animation and video production studio.
+
+IMPORTANT: This is an existing application. Improve the existing
+interface and layout rather than rebuilding the application from
+scratch.
+
+1. CRITICAL PRESERVATION RULES
+
+Before making changes, inspect the existing application architecture,
+components, state management, and event handlers.
+
+Preserve all existing functionality, including:
+
+-   3D rendering engine and scene system.
+-   Timeline and animation controls.
+-   Actors and character customization.
+-   Character poses and animations.
+-   Camera presets and camera movement.
+-   Style & Toon settings.
+-   Script editor and Paste from AI parser.
+-   Dialogue and voice generation/playback.
+-   Audio and sound effects.
+-   Project saving and importing.
+-   Project management.
+-   Video export functionality.
+-   Existing project data and local storage.
+
+Do not remove, replace, or break any existing feature.
+
+All redesigns must remain connected to the existing functionality. Do
+not create decorative buttons that do nothing.
+
+2. DESIGN SYSTEM
+
+Create a consistent professional dark interface.
+
+Visual direction: - Background: Deep charcoal / near-black. - Cards:
+Slightly lighter dark surfaces. - Primary accent: Electric blue /
+periwinkle. - Secondary accent: Purple. - Borders: Subtle dark gray. -
+Text: White with muted gray secondary text. - Rounded corners with
+consistent spacing. - Subtle shadows and restrained gradients.
+
+Design inspiration: - Professional mobile video editors. - Modern 3D
+creative software. - Cinematic production dashboards. - Premium mobile
+productivity applications.
+
+Use: - Consistent typography. - Clear visual hierarchy. - Comfortable
+touch targets. - Consistent icon sizes. - Smooth transitions. - Minimal
+visual clutter.
+
+3. HOME SCREEN REDESIGN
+
+Improve the existing welcome dashboard.
+
+Welcome Card
+
+Maintain: - 3D Story Studio branding. - Welcome heading. - Short
+description. - New Project button. - Import Project button. - Paste from
+AI button.
+
+Fix the Import button completely.
+
+Requirements: - Use flex-shrink: 0. - Use white-space: nowrap. - Prevent
+text wrapping. - Maintain a sensible minimum width. - Use a clear upload
+icon. - On extremely narrow screens, use an icon above the label or a
+responsive stacked layout.
+
+Never display broken text such as “I / m”.
+
+Quick Start Templates
+
+Improve the template carousel.
+
+Requirements: - Smooth horizontal scrolling. - Consistent card
+dimensions. - Attractive miniature 3D scene previews. - Clear template
+names and descriptions. - Proper spacing between cards. - No accidental
+page overflow. - Touch-friendly horizontal swiping.
+
+Keep existing templates and their actions.
+
+Recent Projects
+
+Improve project management visually.
+
+Add or refine: - Project thumbnails. - Project names. - Last edited
+information. - Search projects. - Sort by Recent / Name / Modified. -
+Grid and list view. - Rename and delete actions through existing project
+management functionality.
+
+Use responsive project cards with consistent spacing.
+
+4. STUDIO SCREEN — MAJOR LAYOUT IMPROVEMENT
+
+Reorganize the existing interface into these sections:
+
+1.  Compact top toolbar.
+2.  3D preview viewport.
+3.  Playback transport bar.
+4.  Contextual editing tools.
+5.  Persistent bottom navigation.
+
+A. Compact Top Toolbar
+
+Redesign the top toolbar.
+
+Layout:
+
+[Back] [Project Title] [Undo] [Redo] [More] [Export]
+
+Requirements: - Display the complete project title whenever space
+allows. - Do not let the project title become “..”. - Move Save and
+Settings into a three-dot More menu. - Keep Undo and Redo accessible. -
+Keep Export as the primary highlighted action. - Use compact icons and
+responsive spacing. - Support smaller Android screens.
+
+More menu should contain: - Save Project. - Save As, if supported. -
+Project Settings. - General Settings. - Other existing project actions.
+
+Use a proper dropdown or bottom sheet on mobile.
+
+B. 3D PREVIEW VIEWPORT — DEFAULT 9:16
+
+The default preview aspect ratio should be vertical 9:16 because the
+application is designed for Reels, YouTube Shorts, and vertical
+storytelling.
+
+Requirements: - Default preview: 9:16. - Alternative preview: 16:9. -
+Add a compact aspect-ratio toggle in the toolbar. - Maintain the actual
+3D camera framing. - Do not stretch or distort characters. - Do not crop
+the 3D scene unexpectedly. - Keep the preview centered. - Use available
+screen height efficiently. - Make the preview responsive to device
+dimensions.
+
+The preview should look like a professional vertical video monitor
+rather than a small landscape box.
+
+IMPORTANT: Changing preview orientation must correctly update the
+preview viewport and camera framing without accidentally changing the
+actual scene data or existing export settings.
+
+Display the resolution and aspect-ratio information in a compact,
+single-line badge.
+
+Example: 9:16 • 1080p
+
+Never allow this badge to wrap.
+
+C. CLEAN CANVAS OVERLAYS
+
+Remove the duplicate Low-Poly 3D badge inside the preview because the
+visual style selector already exists outside the canvas.
+
+Keep only: - Camera preset indicator, such as Crane Down. - Optional
+Safe-Zone frame. - Other essential contextual indicators.
+
+Safe-Zone: - Toggleable. - Subtle and unobtrusive. - Correctly scaled
+for the selected aspect ratio. - Must not interfere with scene
+interaction.
+
+D. REPLACE THE OVERSIZED PLAYBACK PANEL
+
+Remove the giant empty playback container.
+
+Replace it with a compact horizontal transport bar, approximately
+52–60px tall.
+
+Layout:
+
+[Timecode] [Stop] [Previous] [Play/Pause] [Next] [Voice] [SFX]
+
+Requirements: - All controls on one horizontal row whenever possible. -
+Timecode must stay on one line. - Use tabular-nums and white-space:
+nowrap. - Make Play/Pause the visually prominent control. - Add
+accessible tooltips or labels. - Clearly distinguish Voice and SFX
+controls. - Use proper mute/unmute states. - Connect every control to
+the existing playback and audio logic.
+
+Remove the broken bottom-right slider and replace it with properly
+labeled audio controls.
+
+For narrow screens, use compact icons and an accessible secondary
+control panel rather than allowing controls to overlap.
+
+5. CONTEXTUAL EDITING TOOLBAR
+
+Improve the existing editing controls.
+
+Keep all existing features and organize them into accessible horizontal
+scrolling toolbars.
+
+Existing categories include: - Style & Toon. - Poses. - HERO. -
+Character-related controls. - Camera and scene controls.
+
+Requirements: - Consistent button heights. - Clear active and inactive
+states. - Horizontal scrolling when necessary. - No clipped buttons. -
+No accidental wrapping. - Maintain existing actions and functionality.
+
+The selected tool should have a clear blue/purple accent border.
+
+6. BOTTOM NAVIGATION REDESIGN
+
+Maintain the existing navigation destinations: - Studio - Scene -
+Actors - Script - Timeline - Audio
+
+Requirements: - Fixed bottom navigation. - Respect Android safe-area
+insets. - Consistent icon alignment. - Consistent label positioning. -
+Approximately 10–12px navigation labels. - White-space: nowrap. -
+Appropriate icon sizes. - Clearly visible active state. - No clipping or
+horizontal overflow.
+
+IMPORTANT: Timeline must display its complete label, never “Timeli”.
+
+Do not remove or rename any navigation destination.
+
+On smaller screens, reduce internal spacing before reducing text
+readability.
+
+7. TIMELINE SCREEN IMPROVEMENTS
+
+Improve the timeline’s mobile usability without changing its underlying
+functionality.
+
+Add visual improvements to: - Timeline ruler. - Playhead. - Scene
+blocks. - Character animation tracks. - Dialogue tracks. - Voice
+tracks. - Sound-effect tracks.
+
+Requirements: - Horizontal scrolling. - Clear track labels. - Better
+visual separation. - Touch-friendly track controls. - Accurate playhead
+positioning. - Smooth timeline interaction. - Preserve existing editing
+and synchronization logic.
+
+8. RESPONSIVE DESIGN — ANDROID FIRST
+
+Test the interface at: - 320px width. - 360px width. - 375px width. -
+393px width. - 412px width. - 432px width. - Tablet dimensions.
+
+Use responsive CSS.
+
+Important CSS rules: - box-sizing: border-box. - min-width: 0 for
+flexible children. - white-space: nowrap for compact labels. -
+flex-shrink: 0 for essential buttons. - overflow-x: auto for horizontal
+toolbars. - overflow: hidden only where intentional. - Use CSS Grid and
+Flexbox appropriately. - Respect env(safe-area-inset-top). - Respect
+env(safe-area-inset-bottom).
+
+Avoid fixed widths that break on different phones.
+
+Do not solve every layout problem by shrinking the entire interface.
+
+9. INTERACTION AND VISUAL POLISH
+
+Improve the overall experience with: - Smooth transitions. - Subtle
+button press animations. - Clear active states. - Consistent loading
+indicators. - Toast notifications. - Confirmation dialogs for
+destructive actions. - Better empty states. - Helpful tooltips. -
+Consistent iconography.
+
+Maintain good performance on Android devices.
+
+Avoid unnecessary animations that affect 3D rendering performance.
+
+10. TECHNICAL IMPLEMENTATION RULES
+
+Before implementation:
+
+1.  Inspect the current application.
+2.  Identify existing UI components and dependencies.
+3.  Identify the existing state and event architecture.
+4.  Identify how the 3D viewport dimensions are calculated.
+5.  Identify the existing audio and playback handlers.
+6.  Identify existing project save/export logic.
+
+Then implement the UI improvements using the existing architecture.
+
+Do not: - Rebuild the application from scratch. - Replace the 3D
+rendering engine. - Remove existing features. - Replace working
+functionality with mockups. - Break project compatibility. - Change the
+script import format. - Introduce unnecessary dependencies. - Hardcode
+device-specific dimensions. - Make buttons that are visually functional
+but technically inactive.
+
+11. FINAL TESTING AND ACCEPTANCE CHECKLIST
+
+After implementation, verify:
+
+[ ] Import button never wraps. [ ] Project title displays correctly. [ ]
+Save and Settings work inside More menu. [ ] Export still works. [ ]
+Preview defaults to 9:16. [ ] 16:9 preview toggle works. [ ] Preview
+framing is correct. [ ] No duplicate Low-Poly 3D overlay. [ ] Safe-Zone
+toggle works. [ ] Timecode remains on one line. [ ] Playback controls
+work. [ ] Voice and SFX controls work independently. [ ] Oversized empty
+playback panel is removed. [ ] Timeline label is fully visible. [ ] All
+six bottom navigation destinations work. [ ] Existing Actors
+functionality remains intact. [ ] Camera presets remain intact. [ ]
+Script parser remains intact. [ ] Timeline editing remains intact. [ ]
+Existing project files remain compatible. [ ] No horizontal page
+overflow. [ ] No overlapping controls on small Android screens. [ ] No
+console errors or broken interactions.
+
+FINAL OBJECTIVE
+
+Transform 3D Story Studio into a polished, professional, mobile-first 3D
+animation production studio.
+
+Prioritize: 1. More usable screen space. 2. A large vertical 9:16
+preview. 3. Compact playback controls. 4. Clean and readable typography.
+5. Professional visual hierarchy. 6. Consistent responsive behavior. 7.
+Preservation of every existing feature.
+
+The final result must be a working application, not just a visual
+redesign or static UI mockup.

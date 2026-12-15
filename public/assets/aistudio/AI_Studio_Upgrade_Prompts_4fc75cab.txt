@@ -1,0 +1,104 @@
+================================================================================
+3D STORY STUDIO - GOOGLE AI STUDIO UPGRADE PROMPTS (RUN IN ORDER 1 TO 5)
+Instructions: Paste one prompt at a time into Google AI Studio Build mode.
+Wait for each build to compile and verify in the preview before pasting the next.
+================================================================================
+
+--------------------------------------------------------------------------------
+PROMPT 1: Fix Memory Leaks, Audio Drift Overhead & Script Parsing Bugs
+--------------------------------------------------------------------------------
+Implement Phase 1 stability and parsing fixes across the codebase without changing existing scenes, UI layout, or navigation:
+
+1. AudioEngine.kt Memory & CPU Fixes:
+   - Replace the unbounded pcmCache ConcurrentHashMap with an LruCache capped at 28 MB (measured by PCM byte array size) so decoded WAV/MP3/TTS clips evict cleanly instead of causing OOM.
+   - Pre-sort/index dialogueWindows when compiled so computeAutoDuckGain() resolves in O(1)/O(log N) instead of scanning the entire list on every sample (48,000x/sec).
+   - Fix line ~1501 (cursor >= footstepWindowEnd || cachedFootsteps.isEmpty()) so empty 2.5s windows do not re-trigger footstep extraction every 100 ms.
+
+2. StudioViewModel.kt Main-Thread Offload:
+   - Debounce updateScriptText() by 300 ms on Dispatchers.Default so ScriptEngine.compile() and character enrichment never block typing on 300–1000 line scripts.
+   - Remove synchronous File(a.localFilePath).exists() disk checks from the 60 Hz main-thread playback loop in triggerLiveTtsIfNeeded(); track file readiness in state/cache instead.
+
+3. Script & AI Import Parser Fixes:
+   - In ScriptEngine.kt (parseDialogueSuffix), support curly/smart quotes (“...”), escaped quotes (\"), and trailing inline comments (// ...) after closing quotes without throwing syntax errors.
+   - In ExternalAiImportParser.kt, update the speaker regex from [A-Za-z0-9_ ]{1,28} to support Unicode letters (Devanagari, Gujarati, etc.) and hyphens (e.g. [\p{L}\p{N}_\- ]{1,28}).
+
+4. AudioStudioScreen.kt:
+   - Remove the hardcoded subtitleEvents.take(8) limit so all script lines (9+) appear for per-line voice generation and linking.
+
+Verify the project compiles cleanly before finishing.
+
+
+--------------------------------------------------------------------------------
+PROMPT 2: Clean Up 9:16 Mobile UI, Touch Targets & Cluttered Toolbars
+--------------------------------------------------------------------------------
+Implement Phase 2 mobile UI and 9:16 layout improvements while keeping all existing features intact:
+
+1. Navigation & Top Toolbar (StoryStudioApp.kt):
+   - Reduce the bottom NavigationBar from 6 tabs to 5 tabs (Studio, Stage [combining Scene + Actors as sub-tabs], Script, Timeline, Audio) so labels never clip to "Timeli" on 360dp portrait screens.
+   - Declutter the top toolbar by moving Save and Settings into a compact three-dot overflow menu (keeping a tappable autosave status badge), giving the project title room to display and ensuring Back, Undo, Redo, More, and Export all have at least 48.dp touch targets.
+
+2. 48.dp Touch Targets (StudioComponents.kt & Screens):
+   - Upgrade StudioSelectChip, StudioSliderRow, the viewport scrub slider, and StudioColorSwatches to minimum 48.dp touch targets.
+   - Upgrade PlaybackTransportBar buttons and the 1.0x speed toggle to 48.dp tap targets with clear icons/labels.
+   - Fix TimelineEditorScreen top transport horizontal overflow on 360–412dp screens using a horizontally scrollable or two-row compact transport header with 48.dp buttons.
+
+3. Workspace & Script Editor Decluttering:
+   - In StudioWorkspaceScreen.kt, replace the hardcoded .padding(start = (fracStart * 180f).dp) mini-timeline boxes with a single hardware-accelerated Canvas matching the actual container width. Consolidate duplicate Style/Aspect/Quality chips so they don't repeat across three bars.
+   - In ScriptEditorScreen.kt, collapse the 4 stacked header rows (~260dp) into a single compact action bar plus an expandable Tools/Templates drawer so script line 1 remains visible when the soft keyboard opens, with 48.dp tap targets on Lines, Paste, Clear, and Compile.
+
+Verify the project compiles cleanly before finishing.
+
+
+--------------------------------------------------------------------------------
+PROMPT 3: Optimize OpenGL ES GPU Usage, Master Audio Clock & Canvas Timeline
+--------------------------------------------------------------------------------
+Implement Phase 3 rendering, audio-clock sync, and timeline performance upgrades without breaking existing 3D scenes or camera presets:
+
+1. OpenGL ES Lifecycle & VBO Optimization (StudioGLRenderer.kt & StudioComponents.kt):
+   - Call glDeleteShader() after linking programs in createProgram(), and add a release() method on StudioGLRenderer that calls glDeleteProgram() when EGL contexts are destroyed or OffscreenEglContext finishes.
+   - Move cubeBuffer, sphereBuffer, and cylinderBuffer from client-side FloatBuffers into GPU Vertex Buffer Objects (glGenBuffers).
+   - Cache WorldGeometry.buildPropParts(prop) instead of rebuilding prop part lists every frame, and reuse pre-allocated FloatArray(16) buffers for camera roll matrices.
+   - Switch CharacterTurntable3D to GLSurfaceView.RENDERMODE_WHEN_DIRTY (triggering requestRender() only on touch/rotation), and attach Lifecycle.Event.ON_PAUSE and ON_RESUME observers to both StudioViewport3D and CharacterTurntable3D to pause/resume glView properly.
+
+2. Master Audio Clock & Isolated Playback State (StudioViewModel.kt & StoryStudioApp.kt):
+   - Extract playbackTimeSec out of the root StudioUiState into its own dedicated StateFlow so only the scrubber, timecode, 3D viewport, and active timeline playhead update at 60 FPS instead of recomposing the entire Scaffold.
+   - Lock live playback time to AudioTrack.playbackHeadPosition / AudioTimestamp as the master clock (falling back to monotonic wall-clock only when silent) so audio, subtitles, and lip-sync stay synchronized even after UI frame hitches.
+
+3. Virtualized Canvas Timeline & Undo Fix (TimelineEditorScreen.kt):
+   - Replace the Compose-box timeline grid and per-clip WaveformBars with a viewport-culled, hardware-accelerated Compose Canvas supporting pinch-to-zoom, smooth 60 FPS horizontal/vertical scrolling on 1000-line scripts, and drag-to-move/trim clips.
+   - Fix slider drag undo flooding so updateTimelineEvent() only pushes a snapshot onto undoStack in onValueChangeFinished rather than on every drag pixel.
+
+Verify the project compiles cleanly before finishing.
+
+
+--------------------------------------------------------------------------------
+PROMPT 4: Zero-Copy Streaming GL-to-MediaCodec MP4 Exporter
+--------------------------------------------------------------------------------
+Upgrade VideoExporter.kt to a zero-copy streaming GL-to-MediaCodec pipeline while keeping existing resolution, bitrate, and audio settings compatible:
+
+1. Direct MediaCodec EGLSurface Rendering:
+   - Render 3D frames directly into the MediaCodec encoder's input EGLSurface (using eglPresentationTimeANDROID with real frame timestamps instead of overwriting PTS with writtenVideoIndex * frameDurationUs) to eliminate the slow glFinish() -> glReadPixels -> Kotlin vertical flip -> Canvas upload bottleneck.
+   - Render subtitles, speed lines, and WeatherParticleOverlay as an OpenGL texture/shader pass directly on top of the 3D frame so exported MP4s match the live preview 1:1.
+
+2. Chunked Streaming MediaMuxer:
+   - Remove the in-memory encodedVideoPackets and encodedAudioPackets ByteArray accumulation lists. Drain encoded H.264/HEVC video and AAC audio buffers directly to MediaMuxer in interleaved chunks as they become available so 60–180s 1080p/4K exports stay under ~35 MB RAM without OOM crashes.
+
+Verify the project compiles cleanly before finishing.
+
+
+--------------------------------------------------------------------------------
+PROMPT 5: Add Viral Shorts Blueprints, Word-Pop Captions & Fit-to-Shorts Pacing
+--------------------------------------------------------------------------------
+Add three new creator features to 3D Story Studio while keeping existing scripts and projects compatible:
+
+1. 8-Beat Viral Shorts Blueprint & 1-Tap Templates (ScriptEditorScreen & Dashboard):
+   - Add a compact "Shorts Blueprints" template picker with ready-to-use 35–45s vertical story structures (Hook 0–3s -> Doubter -> Escalation -> Disaster/Twist -> Punchline -> Seamless Loop) pre-wired with camera tags (Whip Pan, Dolly Zoom, Dutch Tilt) and [REACTION: !/?] cues, supporting English, Hindi (Devanagari), and Gujarati scripts.
+
+2. Word-Pop Shorts Captions + 9:16 Safe-Zone Lock (Preview & VideoExporter):
+   - Add a "Shorts Word-Pop" caption style that displays 1–3 bold centered words at a time with active-word pop scale, high-contrast dark stroke, and crisp Devanagari/Gujarati/Latin font rendering.
+   - Position captions safely above the bottom 22% YouTube Shorts / Instagram Reels UI danger zone and clear of the right-side button column, plus support top callout banners via [CARD: "3 HOURS LATER..."].
+
+3. Fit-to-Shorts Tempo & Auto-Pacing Control (Audio & Export):
+   - Add a 1-tap "Fit to 35s / 45s / 60s" pacing control that trims dead pauses, applies pitch-preserved time-stretching to dialogue (up to 1.25x–1.3x without chipmunk distortion), and automatically recalculates all timeline event timestamps to fit the selected target duration.
+
+Verify the project compiles cleanly before finishing.

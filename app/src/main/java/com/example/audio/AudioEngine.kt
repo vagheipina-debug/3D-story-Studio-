@@ -98,6 +98,7 @@ class AudioStudioEngine(private val context: Context) {
         const val MIX_SAMPLE_RATE = AudioMasteringDsp.MASTER_SAMPLE_RATE
         const val ENVELOPE_FPS = 30 // ~33.3 ms per RMS window for tight Hindi lip-sync
         const val SILENCE_THRESHOLD_DB = -45.0
+        const val PCM_CACHE_MAX_BYTES = 28L * 1024L * 1024L // 28 MB hard cap for decoded PCM clips
 
         private val WORD_SPLIT_REGEX = Regex("\\S+")
 
@@ -329,11 +330,65 @@ class AudioStudioEngine(private val context: Context) {
         }
     }
 
-    private data class CachedPcmEntry(
+    internal data class CachedPcmEntry(
         val lastModified: Long,
         val lengthBytes: Long,
         val audio: DecodedPcmAudio
-    )
+    ) {
+        val pcmByteSize: Long get() = audio.samples.size.toLong() * 2L
+    }
+
+    /**
+     * Thread-safe byte-budgeted LRU cache capped at [maxBytes] (28 MB default)
+     * so decoded 48 kHz WAV/MP3/TTS clips evict cleanly instead of growing unboundedly.
+     */
+    internal class PcmByteLruCache(val maxBytes: Long = PCM_CACHE_MAX_BYTES) {
+        private val map = LinkedHashMap<String, CachedPcmEntry>(32, 0.75f, true)
+        private var currentBytes: Long = 0L
+
+        @Synchronized
+        fun get(key: String): CachedPcmEntry? = map[key]
+
+        @Synchronized
+        fun put(key: String, entry: CachedPcmEntry) {
+            val entryBytes = entry.pcmByteSize
+            if (entryBytes <= 0L) return
+            // Remove previous version of the same key if present
+            map.remove(key)?.let { old -> currentBytes -= old.pcmByteSize }
+            // Never cache a single clip larger than the entire cache budget
+            if (entryBytes > maxBytes) return
+            map[key] = entry
+            currentBytes += entryBytes
+            evictToLimit()
+        }
+
+        @Synchronized
+        fun remove(key: String) {
+            map.remove(key)?.let { old -> currentBytes -= old.pcmByteSize }
+        }
+
+        @Synchronized
+        fun clear() {
+            map.clear()
+            currentBytes = 0L
+        }
+
+        @Synchronized
+        fun sizeBytes(): Long = currentBytes
+
+        @Synchronized
+        fun entryCount(): Int = map.size
+
+        private fun evictToLimit() {
+            val iter = map.entries.iterator()
+            while (currentBytes > maxBytes && iter.hasNext()) {
+                val eldest = iter.next()
+                currentBytes -= eldest.value.pcmByteSize
+                iter.remove()
+            }
+            if (currentBytes < 0L) currentBytes = 0L
+        }
+    }
 
     private val audioDir: File by lazy {
         File(context.filesDir, "audio_assets").apply { mkdirs() }
@@ -343,7 +398,7 @@ class AudioStudioEngine(private val context: Context) {
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
-    private val pcmCache = ConcurrentHashMap<String, CachedPcmEntry>()
+    private val pcmCache = PcmByteLruCache(PCM_CACHE_MAX_BYTES)
     private val trackLock = Any()
     private val playbackGeneration = AtomicLong(0L)
 
@@ -353,6 +408,10 @@ class AudioStudioEngine(private val context: Context) {
     private var currentPlaybackSpeed: Float = 1.0f
     @Volatile
     private var masterMuted: Boolean = false
+    @Volatile
+    private var voiceMuted: Boolean = false
+    @Volatile
+    private var sfxMuted: Boolean = false
     private var playbackJob: Job? = null
     private var liveTtsJob: Job? = null
     private var recordingJob: Job? = null
@@ -370,6 +429,10 @@ class AudioStudioEngine(private val context: Context) {
 
     fun getAudioDirectory(): File = audioDir
 
+    fun clearPcmCache() {
+        pcmCache.clear()
+    }
+
     private fun getOrDecodePcm(file: File): DecodedPcmAudio {
         if (!file.exists() || file.length() <= 0L) {
             return DecodedPcmAudio(MIX_SAMPLE_RATE, ShortArray(0))
@@ -377,14 +440,14 @@ class AudioStudioEngine(private val context: Context) {
         val key = file.absolutePath
         val mod = file.lastModified()
         val len = file.length()
-        pcmCache[key]?.let { cached ->
+        pcmCache.get(key)?.let { cached ->
             if (cached.lastModified == mod && cached.lengthBytes == len && cached.audio.samples.isNotEmpty()) {
                 return cached.audio
             }
         }
         val decoded = decodeFileToPcm(file)
         if (decoded.samples.isNotEmpty()) {
-            pcmCache[key] = CachedPcmEntry(mod, len, decoded)
+            pcmCache.put(key, CachedPcmEntry(mod, len, decoded))
         }
         return decoded
     }
@@ -400,6 +463,21 @@ class AudioStudioEngine(private val context: Context) {
     }
 
     fun isMasterMuted(): Boolean = masterMuted
+
+    fun setVoiceMuted(muted: Boolean) {
+        voiceMuted = muted
+        if (muted) {
+            stopLiveTts()
+        }
+    }
+
+    fun isVoiceMuted(): Boolean = voiceMuted
+
+    fun setSfxMuted(muted: Boolean) {
+        sfxMuted = muted
+    }
+
+    fun isSfxMuted(): Boolean = sfxMuted
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 2.0f)
@@ -618,7 +696,7 @@ class AudioStudioEngine(private val context: Context) {
             rawDecoded
         }
 
-        pcmCache[file.absolutePath] = CachedPcmEntry(file.lastModified(), file.length(), decoded)
+        pcmCache.put(file.absolutePath, CachedPcmEntry(file.lastModified(), file.length(), decoded))
         val exactMs = decoded.durationMs.coerceAtLeast(150L)
         val peaks = computeWaveformPeaks(decoded.samples, 64)
         val envelope = computeAmplitudeEnvelopeStatic(decoded.samples, decoded.sampleRate, ENVELOPE_FPS)
@@ -1012,7 +1090,7 @@ class AudioStudioEngine(private val context: Context) {
         activeProjectLangCode: String?,
         playbackSpeed: Float = 1.0f
     ) {
-        if (masterMuted || dialogueText.isBlank()) return
+        if (masterMuted || voiceMuted || dialogueText.isBlank()) return
         liveTtsJob?.cancel()
         liveTtsJob = scope.launch(Dispatchers.IO) {
             val voiceProfile = character?.voiceProfile ?: CharacterVoiceProfile()
@@ -1219,17 +1297,22 @@ class AudioStudioEngine(private val context: Context) {
         includeMusic: Boolean = true,
         musicVolumeMultiplier: Float = 1f,
         skipDemoVoicePlaceholders: Boolean = false,
-        precomputedFootsteps: List<FootstepTrigger>? = null
+        precomputedFootsteps: List<FootstepTrigger>? = null,
+        precomputedDialogueWindows: AudioMasteringDsp.IndexedDialogueWindows? = null,
+        precomputedSfxDuckWindows: AudioMasteringDsp.IndexedDialogueWindows? = null,
+        respectPreviewMutes: Boolean = false
     ): ShortArray {
         val duration = (endTimeSec - startTimeSec).coerceAtLeast(0.02f)
         val totalFrames = (duration * MIX_SAMPLE_RATE).toInt().coerceAtLeast(1)
         val mixFloat = FloatArray(totalFrames)
 
+        val muteVoiceNow = respectPreviewMutes && voiceMuted
+        val muteSfxNow = respectPreviewMutes && sfxMuted
         val anySolo = project.audioAssets.any { it.solo }
         val handledUploadedSfxIds = mutableSetOf<String>()
         val audioEvents = project.timelineEvents.filter {
-            it.trackType == TrackType.DIALOGUE ||
-                it.trackType == TrackType.SFX ||
+            (!muteVoiceNow && it.trackType == TrackType.DIALOGUE) ||
+                (!muteSfxNow && it.trackType == TrackType.SFX) ||
                 (includeMusic && it.trackType == TrackType.MUSIC)
         }
 
@@ -1289,7 +1372,7 @@ class AudioStudioEngine(private val context: Context) {
         }
 
         // Mix automatic velocity-synced footsteps & procedural [SFX: ...] cues cleanly underneath dialogue
-        if (!anySolo) {
+        if (!anySolo && !muteSfxNow) {
             if (precomputedFootsteps != null) {
                 mixProceduralSliceWithFootsteps(
                     project = project,
@@ -1298,7 +1381,8 @@ class AudioStudioEngine(private val context: Context) {
                     startTimeSec = startTimeSec,
                     endTimeSec = endTimeSec,
                     footsteps = precomputedFootsteps,
-                    handledUploadedSfxEventIds = handledUploadedSfxIds
+                    handledUploadedSfxEventIds = handledUploadedSfxIds,
+                    precomputedDuckWindows = precomputedSfxDuckWindows
                 )
             } else {
                 ProceduralSfxEngine.mixProceduralSfxAndFootsteps(
@@ -1316,9 +1400,11 @@ class AudioStudioEngine(private val context: Context) {
         // plus subtle scene ambience (birds, fountain water, night crickets, etc.)
         val mixSettings = project.audioMixSettings
         if (includeMusic && !anySolo) {
-            val dialogueWindows = project.timelineEvents
-                .filter { it.trackType == TrackType.DIALOGUE }
-                .map { it.startTimeSec to it.endTimeSec }
+            val indexedDialogueWindows = precomputedDialogueWindows ?: AudioMasteringDsp.indexDialogueWindows(
+                project.timelineEvents
+                    .filter { it.trackType == TrackType.DIALOGUE }
+                    .map { it.startTimeSec to it.endTimeSec }
+            )
             val rampSec = (mixSettings.duckRampMs / 1000f).coerceAtLeast(0.05f)
             val resolvedAmbience = AudioMasteringDsp.resolveAmbienceForEnvironment(
                 configured = mixSettings.ambiencePreset,
@@ -1328,16 +1414,21 @@ class AudioStudioEngine(private val context: Context) {
             val hasAmbience = resolvedAmbience != com.example.model.AmbiencePreset.OFF && mixSettings.ambienceVolume > 0.001f
 
             if (hasBgm || hasAmbience) {
+                val bgmPauseGain = mixSettings.bgmVolume.coerceIn(0f, 1f)
+                val bgmDuckedGain = mixSettings.duckedBgmGain.coerceIn(0f, bgmPauseGain)
+                // Seed sequential cursor once per slice via O(log N) lookup -> O(1) amortized per sample
+                val duckCursor = intArrayOf(indexedDialogueWindows.findWindowIndex(startTimeSec))
                 for (dst in 0 until totalFrames) {
                     val timelineT = startTimeSec + dst.toFloat() / MIX_SAMPLE_RATE
                     val tDouble = timelineT.toDouble()
                     if (hasBgm) {
                         val duckGain = if (mixSettings.autoDuckingEnabled) {
-                            AudioMasteringDsp.computeAutoDuckGain(
+                            AudioMasteringDsp.computeAutoDuckGainSequential(
                                 timelineSec = timelineT,
-                                dialogueWindows = dialogueWindows,
-                                pauseGain = mixSettings.bgmVolume.coerceIn(0f, 1f),
-                                duckedGain = mixSettings.duckedBgmGain.coerceIn(0f, mixSettings.bgmVolume),
+                                indexedWindows = indexedDialogueWindows,
+                                cursor = duckCursor,
+                                pauseGain = bgmPauseGain,
+                                duckedGain = bgmDuckedGain,
                                 rampSec = rampSec
                             )
                         } else {
@@ -1372,14 +1463,17 @@ class AudioStudioEngine(private val context: Context) {
         startTimeSec: Float,
         endTimeSec: Float,
         footsteps: List<FootstepTrigger>,
-        handledUploadedSfxEventIds: Set<String>
+        handledUploadedSfxEventIds: Set<String>,
+        precomputedDuckWindows: AudioMasteringDsp.IndexedDialogueWindows? = null
     ) {
-        val dialogueWindows = project.timelineEvents
-            .filter { it.trackType == TrackType.DIALOGUE || it.trackType == TrackType.SUBTITLE }
-            .map { it.startTimeSec to it.endTimeSec }
+        val indexedDuckWindows = precomputedDuckWindows ?: AudioMasteringDsp.indexDialogueWindows(
+            project.timelineEvents
+                .filter { it.trackType == TrackType.DIALOGUE || it.trackType == TrackType.SUBTITLE }
+                .map { it.startTimeSec to it.endTimeSec }
+        )
 
         fun duckFactor(t: Float, isFootstep: Boolean): Float {
-            val underDialogue = dialogueWindows.any { (s, e) -> t in s..e }
+            val underDialogue = indexedDuckWindows.contains(t)
             return when {
                 !underDialogue -> 1.0f
                 isFootstep -> 0.42f
@@ -1488,17 +1582,29 @@ class AudioStudioEngine(private val context: Context) {
             }
 
             try {
-                // Pre-extract footsteps in 2-second rolling windows to keep startup near-instant
+                // Pre-index dialogue windows once per playback stream so 48 kHz ducking runs in O(1)
+                val indexedDialogueWindows = AudioMasteringDsp.indexDialogueWindows(
+                    project.timelineEvents
+                        .filter { it.trackType == TrackType.DIALOGUE }
+                        .map { it.startTimeSec to it.endTimeSec }
+                )
+                val indexedSfxDuckWindows = AudioMasteringDsp.indexDialogueWindows(
+                    project.timelineEvents
+                        .filter { it.trackType == TrackType.DIALOGUE || it.trackType == TrackType.SUBTITLE }
+                        .map { it.startTimeSec to it.endTimeSec }
+                )
+
+                // Pre-extract footsteps in 2.5-second rolling windows without re-extracting empty windows
                 val chunkSec = 0.10f
                 val footstepWindowSec = 2.5f
-                var footstepWindowEnd = startTimeSec
+                var footstepWindowEnd = Float.NEGATIVE_INFINITY
                 var cachedFootsteps: List<FootstepTrigger> = emptyList()
 
                 track.play()
                 var cursor = startTimeSec
                 while (isActive && playbackGeneration.get() == gen && cursor < endSec) {
                     val nextCursor = minOf(endSec, cursor + chunkSec)
-                    if (cursor >= footstepWindowEnd || cachedFootsteps.isEmpty()) {
+                    if (cursor >= footstepWindowEnd) {
                         val winEnd = minOf(endSec, cursor + footstepWindowSec)
                         cachedFootsteps = ProceduralSfxEngine.extractFootstepEvents(project, cursor, winEnd)
                         footstepWindowEnd = winEnd
@@ -1511,7 +1617,10 @@ class AudioStudioEngine(private val context: Context) {
                         includeMusic = true,
                         musicVolumeMultiplier = 1f,
                         skipDemoVoicePlaceholders = skipDemoVoicePlaceholders,
-                        precomputedFootsteps = cachedFootsteps
+                        precomputedFootsteps = cachedFootsteps,
+                        precomputedDialogueWindows = indexedDialogueWindows,
+                        precomputedSfxDuckWindows = indexedSfxDuckWindows,
+                        respectPreviewMutes = true
                     )
 
                     var off = 0

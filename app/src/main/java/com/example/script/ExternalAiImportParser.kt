@@ -39,17 +39,17 @@ object ExternalAiImportParser {
 
     private val SECTION_HEADER_REGEX = Regex("""^(?:#{1,4}\s*|\*{2}\s*|\[)?([A-Za-z &/_-]{3,32})(?:\s*\*{2}|\]|:)?\s*$""")
     private val TIMED_BRACKET_DIALOGUE_REGEX = Regex(
-        """^\[?\s*(\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?s?)\s*(?:-|–|—|to)\s*(\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?s?)\s*\]?\s*\|?\s*([A-Za-z0-9_ ]{1,28}?)(?:\s*\(([^)]+)\))?\s*[:|]\s*(.+)$""",
+        """^\[?\s*(\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?s?)\s*(?:-|–|—|to)\s*(\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?s?)\s*\]?\s*\|?\s*([\p{L}\p{M}\p{N}_\- ]{1,28}?)(?:\s*\(([^)]+)\))?\s*[:|]\s*(.+)$""",
         RegexOption.IGNORE_CASE
     )
     private val SINGLE_TIME_DIALOGUE_REGEX = Regex(
-        """^\[?\s*(\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?s)\s*\]?\s*\|?\s*([A-Za-z0-9_ ]{1,28}?)(?:\s*\(([^)]+)\))?\s*[:|]\s*(.+)$""",
+        """^\[?\s*(\d{1,2}:\d{2}(?:\.\d+)?|\d+(?:\.\d+)?s)\s*\]?\s*\|?\s*([\p{L}\p{M}\p{N}_\- ]{1,28}?)(?:\s*\(([^)]+)\))?\s*[:|]\s*(.+)$""",
         RegexOption.IGNORE_CASE
     )
     private val PLAIN_DIALOGUE_REGEX = Regex(
-        """^([A-Za-z0-9_ ]{1,24}?)(?:\s*\(([^)]+)\))?\s*:\s*(.+)$"""
+        """^([\p{L}\p{M}\p{N}_\- ]{1,28}?)(?:\s*\(([^)]+)\))?\s*:\s*(.+)$"""
     )
-    private val BRACKET_DIALOGUE_REGEX = Regex("""^\[([^\]]+)\]\s*:?\s*"(.+)"\s*$""")
+    private val BRACKET_DIALOGUE_REGEX = Regex("""^\[([^\]]+)\]\s*:?\s*["\u201C\u201E](.+)["\u201D]\s*(?://.*)?$""")
 
     /**
      * Compact copyable prompt template so users can ask external AI (Gemini/Claude/ChatGPT)
@@ -634,7 +634,13 @@ Action: Maya thinks carefully and points forward
             audioHint = match.groupValues[1].trim()
             text = text.replace(match.value, "").trim()
         }
-        text = text.removePrefix("\"").removeSuffix("\"").trim()
+        // Strip trailing inline // comments placed after a closing quote
+        val quotedWithComment = Regex("""^(["\u201C\u201E])(.*?)(["\u201D])\s*(?://.*)?$""").find(text)
+        text = if (quotedWithComment != null) {
+            quotedWithComment.groupValues[2].replace("\\\"", "\"").trim()
+        } else {
+            text.trimStart('"', '\u201C', '\u201E').trimEnd('"', '\u201D').replace("\\\"", "\"").trim()
+        }
         return text to audioHint
     }
 
@@ -648,8 +654,8 @@ Action: Maya thinks carefully and points forward
                 return ch.name
             }
         }
-        // Fallback: first capitalized word in action sentence like "Raju runs across"
-        val firstWord = text.trim().split(Regex("\\s+")).firstOrNull()?.replace(Regex("[^A-Za-z0-9_]"), "")
+        // Fallback: first word in action sentence like "Raju runs across" or "शेरू runs"
+        val firstWord = text.trim().split(Regex("\\s+")).firstOrNull()?.replace(Regex("[^\\p{L}\\p{M}\\p{N}_-]"), "")
         if (!firstWord.isNullOrBlank() && firstWord.length in 2..18 &&
             firstWord.lowercase() !in setOf("the", "a", "an", "camera", "scene", "cut", "fade", "slow", "wide")
         ) {

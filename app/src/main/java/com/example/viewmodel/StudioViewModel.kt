@@ -64,6 +64,7 @@ import com.example.model.AiImportPreview
 import com.example.script.ScriptAutoDirector
 import com.example.script.ScriptEngine
 import com.example.script.ScriptStatement
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,8 +73,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class StudioDestination(val label: String) {
     DASHBOARD("Dashboard"),
@@ -121,6 +124,9 @@ data class StudioUiState(
     val isPlaying: Boolean = false,
     val playbackSpeed: Float = 1f,
     val isAudioMuted: Boolean = false,
+    val isVoiceMuted: Boolean = false,
+    val isSfxMuted: Boolean = false,
+    val previewAspectRatio: String = "9:16",
     val selectedCharacterId: String? = null,
     val selectedPropId: String? = null,
     val selectedEventId: String? = null,
@@ -165,8 +171,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private var playbackJob: Job? = null
     private var autoSaveJob: Job? = null
+    private var scriptCompileJob: Job? = null
     private var exportJob: Job? = null
     private var toastJob: Job? = null
+    private val audioFileReadyCache = ConcurrentHashMap<String, Boolean>()
 
     init {
         viewModelScope.launch {
@@ -209,6 +217,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openProject(project: StoryProject) {
+        scriptCompileJob?.cancel()
+        scriptCompileJob = null
         pausePlayback()
         undoStack.clear()
         redoStack.clear()
@@ -230,6 +240,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 destination = StudioDestination.STUDIO,
                 playbackTimeSec = 0f,
                 isPlaying = false,
+                previewAspectRatio = "9:16",
                 selectedCharacterId = ready.characters.firstOrNull()?.id,
                 selectedPropId = ready.props.firstOrNull()?.id,
                 selectedEventId = ready.timelineEvents.firstOrNull()?.id,
@@ -458,6 +469,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isPlaying) pausePlayback() else startPlayback()
     }
 
+    private suspend fun computeReadyRealVoiceFileNames(assets: List<AudioAsset>): Set<String> =
+        withContext(Dispatchers.IO) {
+            val ready = HashSet<String>(assets.size)
+            for (asset in assets) {
+                if (asset.muted || AudioStudioEngine.isDemoPlaceholderAsset(asset)) continue
+                val path = asset.localFilePath
+                if (path.isBlank()) continue
+                val exists = File(path).exists()
+                audioFileReadyCache[path] = exists
+                if (exists) {
+                    ready.add(asset.fileName.lowercase())
+                }
+            }
+            ready
+        }
+
+    private fun cachedReadyRealVoiceFileNames(assets: List<AudioAsset>): Set<String> {
+        val ready = HashSet<String>(assets.size)
+        for (asset in assets) {
+            if (asset.muted || AudioStudioEngine.isDemoPlaceholderAsset(asset)) continue
+            val path = asset.localFilePath
+            if (path.isNotBlank() && audioFileReadyCache[path] == true) {
+                ready.add(asset.fileName.lowercase())
+            }
+        }
+        return ready
+    }
+
     fun startPlayback() {
         val project = _uiState.value.activeProject ?: return
         val total = project.totalDurationSec
@@ -474,11 +513,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         playbackJob?.cancel()
         playbackJob = viewModelScope.launch {
+            var cachedAssetsRef: List<AudioAsset> = project.audioAssets
+            var readyRealVoiceFileNames: Set<String> = computeReadyRealVoiceFileNames(cachedAssetsRef)
+            var assetRefreshJob: Job? = null
             var lastNs = System.nanoTime()
             var lastLiveSpokenSubId: String? = null
 
             fun triggerLiveTtsIfNeeded(proj: StoryProject, timeSec: Float, curSpeed: Float) {
-                if (_uiState.value.isAudioMuted) return
+                if (_uiState.value.isAudioMuted || _uiState.value.isVoiceMuted) return
                 val activeSub = proj.timelineEvents.lastOrNull { ev ->
                     ev.trackType == TrackType.SUBTITLE &&
                         !ev.subtitleText.isNullOrBlank() &&
@@ -490,17 +532,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (activeSub.id == lastLiveSpokenSubId) return
 
-                // Check whether a real (non-demo) existing audio clip covers this dialogue window
-                val matchingRealDialogue = proj.timelineEvents.any { dlg ->
+                if (proj.audioAssets !== cachedAssetsRef) {
+                    val latestAssets = proj.audioAssets
+                    cachedAssetsRef = latestAssets
+                    readyRealVoiceFileNames = cachedReadyRealVoiceFileNames(latestAssets)
+                    assetRefreshJob?.cancel()
+                    assetRefreshJob = launch {
+                        val refreshed = computeReadyRealVoiceFileNames(latestAssets)
+                        if (cachedAssetsRef === latestAssets) {
+                            readyRealVoiceFileNames = refreshed
+                        }
+                    }
+                }
+
+                // Check cached in-memory readiness (zero disk I/O on main thread)
+                val matchingRealDialogue = readyRealVoiceFileNames.isNotEmpty() && proj.timelineEvents.any { dlg ->
                     dlg.trackType == TrackType.DIALOGUE &&
                         timeSec >= dlg.startTimeSec - 0.05f &&
                         timeSec <= dlg.endTimeSec + 0.05f &&
-                        proj.audioAssets.any { a ->
-                            a.fileName.equals(dlg.audioFileName, ignoreCase = true) &&
-                                !AudioStudioEngine.isDemoPlaceholderAsset(a) &&
-                                File(a.localFilePath).exists() &&
-                                !a.muted
-                        }
+                        dlg.audioFileName?.lowercase()?.let { it in readyRealVoiceFileNames } == true
                 }
                 if (matchingRealDialogue) {
                     lastLiveSpokenSubId = activeSub.id
@@ -527,22 +577,26 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             // Trigger immediately for any unvoiced line active at startFrom
             triggerLiveTtsIfNeeded(project, startFrom, speed)
 
-            while (isActive && _uiState.value.isPlaying) {
-                delay(16L)
-                val nowNs = System.nanoTime()
-                val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
-                lastNs = nowNs
-                val state = _uiState.value
-                val proj = state.activeProject ?: break
-                val nextT = state.playbackTimeSec + dt * state.playbackSpeed
-                if (nextT >= proj.totalDurationSec) {
-                    _uiState.update { it.copy(playbackTimeSec = proj.totalDurationSec, isPlaying = false) }
-                    audioEngine.stopPlayback()
-                    break
-                } else {
-                    _uiState.update { it.copy(playbackTimeSec = nextT) }
-                    triggerLiveTtsIfNeeded(proj, nextT, state.playbackSpeed)
+            try {
+                while (isActive && _uiState.value.isPlaying) {
+                    delay(16L)
+                    val nowNs = System.nanoTime()
+                    val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    lastNs = nowNs
+                    val state = _uiState.value
+                    val proj = state.activeProject ?: break
+                    val nextT = state.playbackTimeSec + dt * state.playbackSpeed
+                    if (nextT >= proj.totalDurationSec) {
+                        _uiState.update { it.copy(playbackTimeSec = proj.totalDurationSec, isPlaying = false) }
+                        audioEngine.stopPlayback()
+                        break
+                    } else {
+                        _uiState.update { it.copy(playbackTimeSec = nextT) }
+                        triggerLiveTtsIfNeeded(proj, nextT, state.playbackSpeed)
+                    }
                 }
+            } finally {
+                assetRefreshJob?.cancel()
             }
         }
     }
@@ -586,7 +640,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast(if (nextMuted) "Audio muted" else "Audio unmuted")
     }
 
+    fun toggleVoiceMute() {
+        val nextMuted = !_uiState.value.isVoiceMuted
+        audioEngine.setVoiceMuted(nextMuted)
+        _uiState.update { it.copy(isVoiceMuted = nextMuted) }
+        showToast(if (nextMuted) "Voice muted" else "Voice unmuted")
+    }
+
+    fun toggleSfxMute() {
+        val nextMuted = !_uiState.value.isSfxMuted
+        audioEngine.setSfxMuted(nextMuted)
+        _uiState.update { it.copy(isSfxMuted = nextMuted) }
+        showToast(if (nextMuted) "SFX muted" else "SFX unmuted")
+    }
+
+    fun duplicateActiveProject() {
+        val active = _uiState.value.activeProject ?: return
+        duplicateProject(active)
+    }
+
     // --- Viewport & Camera ---
+
+    fun togglePreviewAspectRatio() {
+        val next = if (_uiState.value.previewAspectRatio == "9:16") "16:9" else "9:16"
+        _uiState.update { it.copy(previewAspectRatio = next) }
+        showToast("Preview framing: $next (export settings unchanged)")
+    }
 
     fun toggleGrid() = _uiState.update { it.copy(showGrid = !it.showGrid) }
     fun toggleSafeArea() = _uiState.update { it.copy(showSafeArea = !it.showSafeArea) }
@@ -1137,27 +1216,49 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateScriptText(newText: String) {
         val project = _uiState.value.activeProject ?: return
-        val compiled = ScriptEngine.compile(
-            scriptText = newText,
-            characters = project.characters,
-            audioAssets = project.audioAssets,
-            pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
-            autoSpawnMissing = true
-        )
-        _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
+        val projectId = project.id
         updateActiveProject(recordUndo = false) { p ->
             val updatedLangs = p.languageVersions.map {
                 if (it.code == p.activeLanguageCode) it.copy(scriptText = newText) else it
             }
             p.copy(
                 scriptText = newText,
-                languageVersions = updatedLangs,
-                characters = if (compiled.newlySpawnedCharacters.isNotEmpty()) compiled.resolvedCharacters else p.characters
+                languageVersions = updatedLangs
             )
+        }
+        scriptCompileJob?.cancel()
+        scriptCompileJob = viewModelScope.launch {
+            delay(300L)
+            val snapshot = _uiState.value.activeProject ?: return@launch
+            if (snapshot.id != projectId || snapshot.scriptText != newText) return@launch
+            val compiled = withContext(Dispatchers.Default) {
+                ScriptEngine.compile(
+                    scriptText = newText,
+                    characters = snapshot.characters,
+                    audioAssets = snapshot.audioAssets,
+                    pauseBufferSec = snapshot.lipSyncSettings.pauseBufferSec,
+                    autoSpawnMissing = true
+                )
+            }
+            val latest = _uiState.value.activeProject ?: return@launch
+            if (latest.id != projectId || latest.scriptText != newText) return@launch
+            _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
+            if (compiled.newlySpawnedCharacters.isNotEmpty()) {
+                updateActiveProject(recordUndo = false) { p ->
+                    if (p.id != projectId || p.scriptText != newText) p
+                    else {
+                        val existingIds = p.characters.mapTo(HashSet()) { it.id }
+                        val toAdd = compiled.newlySpawnedCharacters.filter { it.id !in existingIds }
+                        if (toAdd.isEmpty()) p else p.copy(characters = p.characters + toAdd)
+                    }
+                }
+            }
         }
     }
 
     fun compileScriptToTimeline() {
+        scriptCompileJob?.cancel()
+        scriptCompileJob = null
         val project = _uiState.value.activeProject ?: return
         val result = ScriptEngine.compile(
             scriptText = project.scriptText,
@@ -2194,8 +2295,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        scriptCompileJob?.cancel()
+        playbackJob?.cancel()
         audioEngine.stopPlayback()
         audioEngine.stopVoiceRecording()
+        audioEngine.clearPcmCache()
         audioEngine.releaseTts()
     }
 }

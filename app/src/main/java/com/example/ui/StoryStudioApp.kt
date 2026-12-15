@@ -5,10 +5,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,17 +31,22 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.Landscape
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.MovieFilter
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Settings
@@ -46,12 +54,12 @@ import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.ViewTimeline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -67,6 +75,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -96,8 +107,11 @@ import com.example.ui.theme.StudioAccentPrimary
 import com.example.ui.theme.StudioBgPrimary
 import com.example.ui.theme.StudioBgSecondary
 import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioBorderStrong
 import com.example.ui.theme.StudioElevatedPanel
 import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioGradientBlueStart
+import com.example.ui.theme.StudioGradientIndigoEnd
 import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
@@ -284,39 +298,10 @@ fun StoryStudioApp(viewModel: StudioViewModel = viewModel()) {
                         },
                         bottomBar = {
                             if (!state.fullscreenViewport) {
-                                NavigationBar(
-                                    containerColor = StudioBgSecondary,
-                                    tonalElevation = 0.dp
-                                ) {
-                                    STUDIO_NAV_TABS.forEach { tab ->
-                                        val selected = state.destination == tab.dest
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { viewModel.navigateTo(tab.dest) },
-                                            icon = { Icon(tab.icon, contentDescription = tab.label, modifier = Modifier.size(20.dp)) },
-                                            label = {
-                                                Text(
-                                                    tab.label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 10.sp,
-                                                        letterSpacing = (-0.2).sp
-                                                    ),
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Clip
-                                                )
-                                            },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = StudioAccentPrimary,
-                                                selectedTextColor = StudioAccentPrimary,
-                                                unselectedIconColor = StudioTextSecondary,
-                                                unselectedTextColor = StudioTextSecondary,
-                                                indicatorColor = StudioAccentPrimary.copy(alpha = 0.18f)
-                                            ),
-                                            modifier = Modifier.testTag("nav_${tab.dest.name.lowercase()}")
-                                        )
-                                    }
-                                }
+                                StudioBottomNavigationBar(
+                                    activeDestination = state.destination,
+                                    onSelectDestination = { viewModel.navigateTo(it) }
+                                )
                             }
                         }
                     ) { innerPadding ->
@@ -445,11 +430,105 @@ private fun StudioErrorAlertBanner(
 }
 
 @Composable
+private fun StudioBottomNavigationBar(
+    activeDestination: StudioDestination,
+    onSelectDestination: (StudioDestination) -> Unit
+) {
+    Surface(
+        color = StudioBgSecondary,
+        shadowElevation = 10.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Brush.horizontalGradient(listOf(StudioBorder, StudioBorderStrong, StudioBorder)))
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .height(62.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                STUDIO_NAV_TABS.forEach { tab ->
+                    val selected = activeDestination == tab.dest
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) StudioAccentPrimary.copy(alpha = 0.22f) else Color.Transparent,
+                        animationSpec = tween(180),
+                        label = "nav_pill"
+                    )
+                    val tintColor by animateColorAsState(
+                        targetValue = if (selected) StudioAccentPrimary else StudioTextSecondary,
+                        animationSpec = tween(180),
+                        label = "nav_tint"
+                    )
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelectDestination(tab.dest) }
+                            .testTag("nav_${tab.dest.name.lowercase()}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(2.5.dp)
+                                .width(20.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) StudioAccentPrimary else Color.Transparent)
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .height(28.dp)
+                                .width(44.dp)
+                                .background(
+                                    color = pillBg,
+                                    shape = RoundedCornerShape(14.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = tab.icon,
+                                contentDescription = tab.label,
+                                tint = tintColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                letterSpacing = (-0.2).sp
+                            ),
+                            color = tintColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Visible
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StudioTopToolbar(
     state: StudioUiState,
     viewModel: StudioViewModel
 ) {
     val project = state.activeProject ?: return
+    var moreMenuExpanded by remember { mutableStateOf(false) }
+
     val statusColor = when (state.saveStatus) {
         SaveStatus.SAVED -> StudioSuccess
         SaveStatus.SAVING -> StudioWarning
@@ -463,46 +542,63 @@ private fun StudioTopToolbar(
 
     Surface(
         color = StudioBgSecondary,
-        border = BorderStroke(0.5.dp, StudioBorder)
+        shadowElevation = 4.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp)
-        ) {
-            IconButton(
-                onClick = { viewModel.navigateTo(StudioDestination.DASHBOARD) },
-                modifier = Modifier.testTag("toolbar_back_dashboard")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to dashboard", tint = StudioTextPrimary)
-            }
-
-            Column(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 4.dp)
-                    .clickable(enabled = state.saveStatus == SaveStatus.FAILED) { viewModel.saveNow() }
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = project.name,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
-                    color = StudioTextPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = statusColor,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                IconButton(
+                    onClick = { viewModel.navigateTo(StudioDestination.DASHBOARD) },
+                    modifier = Modifier.size(44.dp).testTag("toolbar_back_dashboard")
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back to dashboard",
+                        tint = StudioTextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 4.dp)
+                        .clickable(enabled = state.saveStatus == SaveStatus.FAILED) { viewModel.saveNow() }
+                ) {
+                    Text(
+                        text = project.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = StudioTextPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
 
             IconButton(
                 onClick = { viewModel.undo() },
@@ -512,7 +608,7 @@ private fun StudioTopToolbar(
                 Icon(
                     Icons.AutoMirrored.Outlined.Undo,
                     contentDescription = "Undo",
-                    tint = if (state.canUndo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.55f),
+                    tint = if (state.canUndo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.45f),
                     modifier = Modifier.size(20.dp)
                 )
             }
@@ -524,40 +620,137 @@ private fun StudioTopToolbar(
                 Icon(
                     Icons.AutoMirrored.Outlined.Redo,
                     contentDescription = "Redo",
-                    tint = if (state.canRedo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.55f),
-                    modifier = Modifier.size(19.dp)
+                    tint = if (state.canRedo) StudioTextPrimary else StudioTextSecondary.copy(alpha = 0.45f),
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            IconButton(
-                onClick = { viewModel.saveNow() },
-                modifier = Modifier.size(40.dp).testTag("toolbar_save")
-            ) {
-                Icon(Icons.Outlined.Save, contentDescription = "Save project", tint = if (state.saveStatus == SaveStatus.FAILED) StudioError else StudioTextSecondary, modifier = Modifier.size(19.dp))
+
+            Box {
+                IconButton(
+                    onClick = { moreMenuExpanded = true },
+                    modifier = Modifier.size(40.dp).testTag("toolbar_more_menu")
+                ) {
+                    Icon(
+                        Icons.Outlined.MoreVert,
+                        contentDescription = "More project options",
+                        tint = if (state.saveStatus == SaveStatus.FAILED) StudioError else StudioTextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = moreMenuExpanded,
+                    onDismissRequest = { moreMenuExpanded = false },
+                    containerColor = StudioElevatedPanel
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Save Project", color = StudioTextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Save,
+                                contentDescription = null,
+                                tint = if (state.saveStatus == SaveStatus.FAILED) StudioError else StudioAccentPrimary
+                            )
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            viewModel.saveNow()
+                        },
+                        modifier = Modifier.testTag("toolbar_save")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Save Copy (Duplicate)", color = StudioTextPrimary) },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = StudioTextSecondary)
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            viewModel.duplicateActiveProject()
+                        }
+                    )
+                    HorizontalDivider(color = StudioBorder)
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (state.showSafeArea) "Hide Safe-Zone Guide" else "Show Safe-Zone Guide",
+                                color = StudioTextPrimary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.CropFree, contentDescription = null, tint = StudioTextSecondary)
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            viewModel.toggleSafeArea()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (state.showGrid) "Hide Floor Grid" else "Show Floor Grid",
+                                color = StudioTextPrimary
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.GridOn, contentDescription = null, tint = StudioTextSecondary)
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            viewModel.toggleGrid()
+                        }
+                    )
+                    HorizontalDivider(color = StudioBorder)
+                    DropdownMenuItem(
+                        text = { Text("Project & Subtitle Settings", color = StudioTextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Settings,
+                                contentDescription = null,
+                                tint = if (state.destination == StudioDestination.SETTINGS) StudioAccentPrimary else StudioTextSecondary
+                            )
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            viewModel.navigateTo(StudioDestination.SETTINGS)
+                        },
+                        modifier = Modifier.testTag("toolbar_settings")
+                    )
+                }
             }
-            IconButton(
-                onClick = { viewModel.navigateTo(StudioDestination.SETTINGS) },
-                modifier = Modifier.size(40.dp).testTag("toolbar_settings")
-            ) {
-                Icon(
-                    Icons.Outlined.Settings,
-                    contentDescription = "Settings and subtitles",
-                    tint = if (state.destination == StudioDestination.SETTINGS) StudioAccentPrimary else StudioTextSecondary,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            Spacer(Modifier.width(2.dp))
-            Button(
-                onClick = { viewModel.navigateTo(StudioDestination.EXPORT) },
-                colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp).testTag("toolbar_export_button")
-            ) {
-                Icon(Icons.Outlined.MovieFilter, contentDescription = null, tint = StudioBgPrimary, modifier = Modifier.size(15.dp))
+
+                Box(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Brush.horizontalGradient(listOf(StudioGradientBlueStart, StudioGradientIndigoEnd)))
+                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(9.dp))
+                        .clickable { viewModel.navigateTo(StudioDestination.EXPORT) }
+                        .padding(horizontal = 12.dp)
+                        .testTag("toolbar_export_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Outlined.MovieFilter, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = "Export",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
                 Spacer(Modifier.width(4.dp))
-                Text("Export", color = StudioBgPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(Brush.horizontalGradient(listOf(StudioBorder, StudioBorderStrong, StudioBorder)))
+            )
         }
     }
 }

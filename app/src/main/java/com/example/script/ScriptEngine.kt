@@ -1728,7 +1728,7 @@ object ScriptEngine {
 
     private fun cleanPropValue(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val cleaned = raw.trim().trim('"', '\'').trim()
+        val cleaned = raw.trim().trim('"', '\'', '\u201C', '\u201D', '\u201E').trim()
         if (cleaned.equals("none", ignoreCase = true) || cleaned.equals("nothing", ignoreCase = true)) return null
         return cleaned.ifBlank { null }
     }
@@ -1745,12 +1745,33 @@ object ScriptEngine {
         }
     }
 
+    private fun isQuoteChar(c: Char): Boolean =
+        c == '"' || c == '\u201C' || c == '\u201D' || c == '\u201E'
+
+    private fun isOpeningQuoteChar(c: Char): Boolean =
+        c == '"' || c == '\u201C' || c == '\u201E' || c == '\u201D'
+
+    private fun isClosingQuoteChar(c: Char): Boolean =
+        c == '"' || c == '\u201D'
+
     private fun findMatchingBracket(line: String): Int {
         var inQuotes = false
         var depth = 0
+        var escaped = false
         for (i in line.indices) {
             val c = line[i]
-            if (c == '"' && (i == 0 || line[i - 1] != '\\')) inQuotes = !inQuotes
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (inQuotes && c == '\\') {
+                escaped = true
+                continue
+            }
+            if (isQuoteChar(c)) {
+                inQuotes = !inQuotes
+                continue
+            }
             if (!inQuotes) {
                 if (c == '[') depth++
                 else if (c == ']') {
@@ -1768,22 +1789,63 @@ object ScriptEngine {
         rawLine: String,
         diagnostics: MutableList<ScriptDiagnostic>
     ): String? {
-        if (remainder.isEmpty()) return null
+        if (remainder.isEmpty() || remainder.startsWith("//")) return null
         val afterColon = if (remainder.startsWith(":")) remainder.substring(1).trim() else remainder
-        if (afterColon.isEmpty()) return null
-        if (!afterColon.startsWith("\"")) {
+        if (afterColon.isEmpty() || afterColon.startsWith("//")) return null
+        if (!isOpeningQuoteChar(afterColon[0])) {
             diagnostics.add(
                 ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "Dialogue text after ']:' must be enclosed in double quotes.", rawLine)
             )
             return null
         }
-        if (afterColon.length < 2 || !afterColon.endsWith("\"")) {
+
+        val sb = StringBuilder(afterColon.length)
+        var escaped = false
+        var closingIdx = -1
+        for (i in 1 until afterColon.length) {
+            val c = afterColon[i]
+            if (escaped) {
+                when (c) {
+                    '"', '\u201C', '\u201D', '\\' -> sb.append(c)
+                    else -> {
+                        sb.append('\\')
+                        sb.append(c)
+                    }
+                }
+                escaped = false
+                continue
+            }
+            if (c == '\\') {
+                escaped = true
+                continue
+            }
+            if (isClosingQuoteChar(c)) {
+                closingIdx = i
+                break
+            }
+            sb.append(c)
+        }
+
+        if (closingIdx < 0) {
+            if (escaped) sb.append('\\')
             diagnostics.add(
                 ScriptDiagnostic(lineNumber, DiagnosticSeverity.ERROR, "Missing closing quotation mark (\") in dialogue line.", rawLine)
             )
-            return afterColon.removePrefix("\"")
+            return sb.toString()
         }
-        return afterColon.substring(1, afterColon.length - 1)
+
+        val trailing = afterColon.substring(closingIdx + 1).trim()
+        if (trailing.isNotEmpty() && !trailing.startsWith("//")) {
+            diagnostics.add(
+                ScriptDiagnostic(
+                    lineNumber,
+                    DiagnosticSeverity.ERROR,
+                    "Unexpected text after closing quotation mark in dialogue line (use '//' for inline comments).",
+                    rawLine
+                )
+            )
+        }
+        return sb.toString()
     }
 
     private fun extractPipeAudio(
@@ -1816,7 +1878,7 @@ object ScriptEngine {
         var inQuotes = false
         for (i in head.indices) {
             val c = head[i]
-            if (c == '"') inQuotes = !inQuotes
+            if (isQuoteChar(c)) inQuotes = !inQuotes
             else if (!inQuotes) {
                 if (c == '(') parenDepth++
                 else if (c == ')') parenDepth--
@@ -1836,7 +1898,7 @@ object ScriptEngine {
         var inQuotes = false
         for (c in input) {
             when {
-                c == '"' -> {
+                isQuoteChar(c) -> {
                     inQuotes = !inQuotes
                     sb.append(c)
                 }

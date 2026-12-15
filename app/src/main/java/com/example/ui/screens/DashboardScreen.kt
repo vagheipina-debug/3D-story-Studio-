@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -57,11 +61,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.AiImportFocus
 import com.example.model.AiImportPreview
@@ -78,10 +85,16 @@ import com.example.ui.theme.StudioAccentSecondary
 import com.example.ui.theme.StudioBgPrimary
 import com.example.ui.theme.StudioBgSecondary
 import com.example.ui.theme.StudioBorder
+import com.example.ui.theme.StudioBorderHighlight
+import com.example.ui.theme.StudioBorderStrong
 import com.example.ui.theme.StudioElevatedPanel
 import com.example.ui.theme.StudioError
+import com.example.ui.theme.StudioGlassDark
+import com.example.ui.theme.StudioGradientBlueStart
+import com.example.ui.theme.StudioGradientIndigoEnd
 import com.example.ui.theme.StudioPanelBg
 import com.example.ui.theme.StudioSuccess
+import com.example.ui.theme.StudioSurfaceTop
 import com.example.ui.theme.StudioTextMuted
 import com.example.ui.theme.StudioTextPrimary
 import com.example.ui.theme.StudioTextSecondary
@@ -97,9 +110,9 @@ private data class QuickStartTemplate(
 )
 
 private enum class SortMode(val label: String) {
-    MODIFIED("Recent"),
+    RECENT("Recent"),
     NAME("Name"),
-    DURATION("Duration")
+    MODIFIED("Modified")
 }
 
 @Composable
@@ -117,7 +130,7 @@ fun DashboardScreen(
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var isGridView by remember { mutableStateOf(true) }
-    var sortMode by remember { mutableStateOf(SortMode.MODIFIED) }
+    var sortMode by remember { mutableStateOf(SortMode.RECENT) }
     var renameTarget by remember { mutableStateOf<StoryProject?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<StoryProject?>(null) }
@@ -140,9 +153,9 @@ fun DashboardScreen(
                 it.activeEnvironment.displayName.lowercase().contains(q)
         }
         when (sortMode) {
-            SortMode.MODIFIED -> list.sortedByDescending { it.updatedAt }
+            SortMode.RECENT -> list.sortedByDescending { it.updatedAt }
             SortMode.NAME -> list.sortedBy { it.name.lowercase() }
-            SortMode.DURATION -> list.sortedByDescending { it.totalDurationSec }
+            SortMode.MODIFIED -> list.sortedByDescending { it.totalDurationSec }
         }
     }
 
@@ -153,110 +166,254 @@ fun DashboardScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Hero Header
+        // Cinematic Studio Hero Card with custom 3D stage artwork
         item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFF172038), StudioPanelBg, Color(0xFF1F1A36))
-                        )
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = StudioPanelBg,
+                border = BorderStroke(
+                    width = 1.dp,
+                    brush = Brush.linearGradient(
+                        listOf(StudioAccentPrimary.copy(alpha = 0.55f), StudioBorder, StudioAccentSecondary.copy(alpha = 0.45f))
                     )
-                    .padding(14.dp)
+                ),
+                shadowElevation = 8.dp
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = StudioAccentPrimary.copy(alpha = 0.2f),
-                            border = BorderStroke(1.dp, StudioAccentPrimary.copy(alpha = 0.5f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.MovieCreation,
-                                contentDescription = "3D Story Studio",
-                                tint = StudioAccentPrimary,
-                                modifier = Modifier.padding(8.dp).size(22.dp)
-                            )
-                        }
-                        Column {
-                            Text(
-                                text = "3D STORY STUDIO",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = StudioAccentPrimary
-                            )
-                            Text(
-                                text = stringResource(R.string.dashboard_welcome_title),
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = StudioTextPrimary
-                            )
-                        }
-                    }
-                    Text(
-                        text = stringResource(R.string.dashboard_welcome_subtitle),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = StudioTextSecondary
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // Background 3D cinema studio artwork
+                    Image(
+                        painter = painterResource(id = R.drawable.img_studio_hero_banner_1797359201451),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.CenterEnd,
+                        modifier = Modifier.matchParentSize()
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
-                    ) {
-                        Button(
-                            onClick = { onCreateFromTemplate("blank") },
-                            colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("dashboard_new_project_button")
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.action_new_project),
-                                color = StudioBgPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onImportProject,
-                            border = BorderStroke(1.dp, StudioBorder),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("dashboard_import_button")
-                        ) {
-                            Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = StudioTextPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Import",
-                                color = StudioTextPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { showAiImportDialog = true },
-                        border = BorderStroke(1.dp, StudioAccentSecondary),
-                        shape = RoundedCornerShape(10.dp),
+                    // Directional scrims preserve camera art on right while ensuring crisp text legibility on left
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("dashboard_paste_from_ai_button")
+                            .matchParentSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.0f to Color(0xF00B0E16),
+                                    0.52f to Color(0xCC0D111C),
+                                    1.0f to Color(0x450B0D12)
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color(0x330B0D12),
+                                    0.60f to Color(0x880B0E16),
+                                    1.0f to Color(0xEE0B0E16)
+                                )
+                            )
+                    )
+
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp)
                     ) {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Paste from AI", color = StudioAccentSecondary, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(11.dp),
+                                color = StudioAccentPrimary.copy(alpha = 0.24f),
+                                border = BorderStroke(1.dp, StudioAccentPrimary.copy(alpha = 0.65f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MovieCreation,
+                                    contentDescription = "3D Story Studio",
+                                    tint = Color.White,
+                                    modifier = Modifier.padding(8.dp).size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "3D STORY STUDIO",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        letterSpacing = 1.4.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = StudioAccentPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = stringResource(R.string.dashboard_welcome_title),
+                                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = StudioTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.dashboard_welcome_subtitle),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = StudioTextSecondary.copy(alpha = 0.95f)
+                        )
+                        // Responsive Primary Action Row — Import button never wraps or clips on narrow phones
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                            val stackButtons = maxWidth < 304.dp
+                            val primaryCtaGradient = Brush.horizontalGradient(
+                                listOf(StudioGradientBlueStart, StudioGradientIndigoEnd)
+                            )
+                            if (stackButtons) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(primaryCtaGradient)
+                                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                                            .clickable { onCreateFromTemplate("blank") }
+                                            .testTag("dashboard_new_project_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = stringResource(R.string.action_new_project),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = onImportProject,
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = StudioGlassDark),
+                                        border = BorderStroke(1.dp, StudioBorderStrong),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("dashboard_import_button")
+                                    ) {
+                                        Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = StudioTextPrimary, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Import",
+                                            color = StudioTextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(primaryCtaGradient)
+                                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                                            .clickable { onCreateFromTemplate("blank") }
+                                            .testTag("dashboard_new_project_button"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = stringResource(R.string.action_new_project),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = onImportProject,
+                                        colors = ButtonDefaults.outlinedButtonColors(containerColor = StudioGlassDark),
+                                        border = BorderStroke(1.dp, StudioBorderStrong),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                        modifier = Modifier
+                                            .widthIn(min = 112.dp)
+                                            .height(48.dp)
+                                            .testTag("dashboard_import_button")
+                                    ) {
+                                        Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = StudioTextPrimary, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Import",
+                                            color = StudioTextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            StudioAccentSecondary.copy(alpha = 0.22f),
+                                            StudioAccentPrimary.copy(alpha = 0.14f)
+                                        )
+                                    )
+                                )
+                                .border(
+                                    1.dp,
+                                    Brush.horizontalGradient(
+                                        listOf(StudioAccentSecondary.copy(alpha = 0.85f), StudioAccentPrimary.copy(alpha = 0.55f))
+                                    ),
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { showAiImportDialog = true }
+                                .testTag("dashboard_paste_from_ai_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "Paste from AI",
+                                    color = StudioTextPrimary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -269,32 +426,59 @@ fun DashboardScreen(
                     title = "Quick Start Templates",
                     subtitle = "Launch a ready-to-direct 3D vertical story"
                 )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(end = 4.dp)
+                ) {
                     items(quickTemplates, key = { it.id }) { tpl ->
                         Surface(
                             modifier = Modifier
-                                .width(164.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .width(172.dp)
+                                .clip(RoundedCornerShape(14.dp))
                                 .clickable { onCreateFromTemplate(tpl.id) }
                                 .testTag("template_${tpl.id}"),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = StudioPanelBg,
-                            border = BorderStroke(1.dp, StudioBorder)
+                            border = BorderStroke(
+                                1.dp,
+                                Brush.verticalGradient(listOf(StudioBorderStrong, StudioBorder))
+                            ),
+                            shadowElevation = 4.dp
                         ) {
-                            Column {
-                                EnvironmentThumbnailCanvas(
-                                    preset = tpl.env,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(74.dp)
-                                )
+                            Column(
+                                modifier = Modifier.background(Brush.verticalGradient(listOf(StudioSurfaceTop, StudioPanelBg)))
+                            ) {
+                                Box(modifier = Modifier.fillMaxWidth().height(92.dp)) {
+                                    EnvironmentThumbnailCanvas(
+                                        preset = tpl.env,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Surface(
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(7.dp),
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = StudioGlassDark,
+                                        border = BorderStroke(1.dp, StudioBorderStrong)
+                                    ) {
+                                        Text(
+                                            text = "9:16",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = StudioAccentPrimary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    modifier = Modifier.padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
                                         text = tpl.title,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = StudioTextPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -320,24 +504,46 @@ fun DashboardScreen(
                 StudioSectionTitle(
                     title = "Recent Projects (${filteredProjects.size})",
                     trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    val next = (sortMode.ordinal + 1) % SortMode.entries.size
-                                    sortMode = SortMode.entries[next]
-                                },
-                                modifier = Modifier.testTag("dashboard_sort_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = StudioBgSecondary,
+                                border = BorderStroke(1.dp, StudioBorder),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val next = (sortMode.ordinal + 1) % SortMode.entries.size
+                                        sortMode = SortMode.entries[next]
+                                    }
+                                    .testTag("dashboard_sort_button")
                             ) {
-                                Icon(Icons.Outlined.Sort, contentDescription = "Sort projects", tint = StudioTextSecondary)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.Sort,
+                                        contentDescription = "Sort projects",
+                                        tint = StudioAccentPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = sortMode.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StudioTextPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
-                            Text(
-                                text = sortMode.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = StudioTextSecondary
-                            )
                             IconButton(
                                 onClick = { isGridView = !isGridView },
-                                modifier = Modifier.testTag("dashboard_view_toggle")
+                                modifier = Modifier.size(44.dp).testTag("dashboard_view_toggle")
                             ) {
                                 Icon(
                                     imageVector = if (isGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
@@ -523,43 +729,57 @@ private fun ProjectCard(
 
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onOpen)
             .testTag("project_card_${project.id}"),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = StudioPanelBg,
-        border = BorderStroke(1.dp, StudioBorder)
+        border = BorderStroke(
+            1.dp,
+            Brush.verticalGradient(listOf(StudioBorderStrong, StudioBorder))
+        ),
+        shadowElevation = 4.dp
     ) {
         if (compact) {
-            Column {
-                Box(modifier = Modifier.fillMaxWidth().height(98.dp)) {
+            Column(
+                modifier = Modifier.background(Brush.verticalGradient(listOf(StudioSurfaceTop, StudioPanelBg)))
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().height(104.dp)) {
                     EnvironmentThumbnailCanvas(project.activeEnvironment, Modifier.fillMaxSize())
                     Surface(
-                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                        modifier = Modifier.align(Alignment.TopStart).padding(7.dp),
                         shape = RoundedCornerShape(6.dp),
-                        color = Color(0xBB0B0D12)
+                        color = StudioGlassDark,
+                        border = BorderStroke(1.dp, StudioBorderStrong)
                     ) {
                         Text(
                             text = project.exportSettings.resolution.aspectLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Medium
+                            ),
                             color = StudioTextPrimary,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                     Surface(
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp),
                         shape = RoundedCornerShape(6.dp),
-                        color = Color(0xBB0B0D12)
+                        color = StudioGlassDark,
+                        border = BorderStroke(1.dp, StudioSuccess.copy(alpha = 0.45f))
                     ) {
                         Text(
                             text = formatTimecode(project.totalDurationSec),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
                             color = StudioSuccess,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -567,7 +787,7 @@ private fun ProjectCard(
                     ) {
                         Text(
                             text = project.name,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = StudioTextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -596,28 +816,48 @@ private fun ProjectCard(
             }
         } else {
             Row(
-                modifier = Modifier.padding(10.dp),
+                modifier = Modifier
+                    .background(Brush.verticalGradient(listOf(StudioSurfaceTop, StudioPanelBg)))
+                    .padding(11.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 EnvironmentThumbnailCanvas(
                     preset = project.activeEnvironment,
-                    modifier = Modifier.size(width = 88.dp, height = 64.dp).clip(RoundedCornerShape(8.dp))
+                    modifier = Modifier
+                        .size(width = 92.dp, height = 68.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, StudioBorderStrong, RoundedCornerShape(10.dp))
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(project.name, style = MaterialTheme.typography.titleMedium, color = StudioTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        project.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = StudioTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         "${project.activeEnvironment.displayName} · ${formatTimecode(project.totalDurationSec)} · ${project.exportSettings.resolution.aspectLabel}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = StudioTextSecondary
+                        color = StudioTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text("Updated $dateStr", style = MaterialTheme.typography.labelSmall, color = StudioTextMuted)
                 }
-                IconButton(onClick = onOpen) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = "Open project", tint = StudioAccentPrimary)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = StudioAccentPrimary.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, StudioAccentPrimary.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpen)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.PlayArrow, contentDescription = "Open project", tint = StudioAccentPrimary, modifier = Modifier.size(20.dp))
+                    }
                 }
                 Box {
-                    IconButton(onClick = { menuExpanded = true }) {
+                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Outlined.MoreVert, contentDescription = "More options", tint = StudioTextSecondary)
                     }
                     ProjectOptionsMenu(menuExpanded, { menuExpanded = false }, onRename, onDuplicate, onDelete)
