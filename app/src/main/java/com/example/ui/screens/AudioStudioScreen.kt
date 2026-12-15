@@ -75,6 +75,7 @@ import com.example.model.AudioCategory
 import com.example.model.TrackType
 import com.example.ui.components.AiImportDialog
 import com.example.ui.components.AudioStudioOfflineTtsSection
+import com.example.ui.components.StorytellingAudioMixerPanel
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSectionTitle
 import com.example.ui.components.StudioSelectChip
@@ -223,6 +224,15 @@ fun AudioStudioScreen(
                 state = state,
                 viewModel = viewModel,
                 onUploadForCharacter = onUploadCharacterVoice
+            )
+        }
+
+        // Storytelling Audio Mixer (BGM, Auto-Ducking, Ambience, Limiter, Spot SFX)
+        item {
+            StorytellingAudioMixerPanel(
+                settings = project.audioMixSettings,
+                onUpdate = { viewModel.updateAudioMixSettings(it) },
+                onAddSpotSfx = { viewModel.addSpotSfxEvent(it) }
             )
         }
 

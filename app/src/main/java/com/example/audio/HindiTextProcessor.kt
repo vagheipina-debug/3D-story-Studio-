@@ -54,6 +54,10 @@ object HindiTextProcessor {
         return text.any { it in '\u0900'..'\u097F' }
     }
 
+    fun containsGujarati(text: String): Boolean {
+        return text.any { it in '\u0A80'..'\u0AFF' }
+    }
+
     fun containsLatinLetters(text: String): Boolean {
         return text.any { it in 'a'..'z' || it in 'A'..'Z' }
     }
@@ -62,6 +66,51 @@ object HindiTextProcessor {
         if (tag.isNullOrBlank()) return false
         val lower = tag.trim().lowercase()
         return lower == "hi" || lower.startsWith("hi-") || lower.startsWith("hi_")
+    }
+
+    fun isGujaratiLocale(tag: String?): Boolean {
+        if (tag.isNullOrBlank()) return false
+        val lower = tag.trim().lowercase()
+        return lower == "gu" || lower.startsWith("gu-") || lower.startsWith("gu_")
+    }
+
+    /**
+     * Automatically detects Devanagari (hi-IN) or Gujarati (gu-IN) per line so Indian-language
+     * dialogue never gets routed to an English voice.
+     */
+    fun resolveScriptLanguage(text: String, globalLanguageTag: String?): String {
+        return when {
+            containsDevanagari(text) -> "hi-IN"
+            containsGujarati(text) -> "gu-IN"
+            !globalLanguageTag.isNullOrBlank() && globalLanguageTag != "auto" -> globalLanguageTag
+            else -> "en-IN"
+        }
+    }
+
+    /**
+     * Strips stage directions ([SCENE:], [CAM:], [SFX:], [EMOTE:], [EMOTION:]),
+     * parenthetical emotion notes, inline audio tags, and vocal markers while preserving
+     * natural punctuation (including Hindi danda '।').
+     */
+    fun cleanTextForTts(rawText: String, preserveVocalTags: Boolean = false): String {
+        var cleaned = rawText
+            .replace(Regex("""\|\s*audio\s*:[^|\]]*""", RegexOption.IGNORE_CASE), " ")
+            .replace(STAGE_TAG_REGEX, " ")
+            .replace(Regex("""\([^)]{1,28}\)"""), " ")
+        if (!preserveVocalTags) {
+            cleaned = cleaned.replace(Regex("""<[^>]{1,24}>"""), " ")
+        }
+        return normalizeUnicodeNfc(cleaned.replace(MULTI_SPACE_REGEX, " ").trim())
+    }
+
+    fun clampPitchHzOffset(pitchHz: Float): Float {
+        if (!pitchHz.isFinite()) return 0f
+        return pitchHz.coerceIn(-4f, 4f)
+    }
+
+    fun clampRatePercent(ratePercent: Float): Float {
+        if (!ratePercent.isFinite()) return 0f
+        return ratePercent.coerceIn(-10f, 12f)
     }
 
     fun shouldTreatAsHindi(

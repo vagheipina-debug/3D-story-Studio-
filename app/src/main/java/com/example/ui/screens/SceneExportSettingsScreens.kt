@@ -27,6 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -36,6 +40,9 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MovieFilter
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -71,16 +78,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.shape.CircleShape
 import com.example.R
+import com.example.data.ScenePackRegistry
 import com.example.model.EnvironmentPreset
 import com.example.model.LightingPreset
 import com.example.model.PreviewQuality
 import com.example.model.PropType
 import com.example.model.ResolutionPreset
+import com.example.model.SceneCategory
 import com.example.model.SceneColorPalette
+import com.example.model.SceneFilterMode
+import com.example.model.ScenePackEntry
 import com.example.model.SubtitleAlignment
 import com.example.model.SubtitleFontChoice
+import com.example.model.WeatherPreset
 import com.example.ui.components.CollapsibleStudioSection
 import com.example.ui.components.EnvironmentThumbnailCanvas
+import com.example.ui.components.ProceduralLabDialog
+import com.example.ui.components.ScenePackThumbnailCanvas
+import com.example.ui.components.ScenePreviewDialog
 import com.example.ui.components.StudioColorSwatches
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSectionTitle
@@ -117,13 +132,45 @@ fun SceneLibraryScreen(
     modifier: Modifier = Modifier
 ) {
     val project = state.activeProject ?: return
-    val categories = remember { listOf("All") + EnvironmentPreset.entries.map { it.category }.distinct() }
-    var selectedCategory by remember { mutableStateOf("All") }
-    val filteredEnvs = remember(selectedCategory) {
-        if (selectedCategory == "All") EnvironmentPreset.entries
-        else EnvironmentPreset.entries.filter { it.category == selectedCategory }
+    var searchQuery by remember { mutableStateOf("") }
+    var filterMode by remember { mutableStateOf(SceneFilterMode.ALL) }
+    var selectedCategory by remember { mutableStateOf<SceneCategory?>(null) }
+    var previewEntry by remember { mutableStateOf<ScenePackEntry?>(null) }
+    val filteredScenes = remember(searchQuery, filterMode, selectedCategory, state.favoriteSceneIds, state.recentSceneIds) {
+        ScenePackRegistry.filter(
+            query = searchQuery,
+            selectedCategory = selectedCategory,
+            filterMode = filterMode,
+            favoriteIds = state.favoriteSceneIds,
+            recentIds = state.recentSceneIds
+        )
     }
+    val totalSceneCount = remember { ScenePackRegistry.allEntries().size }
     val selectedProp = project.props.firstOrNull { it.id == state.selectedPropId }
+    var showProceduralLab by remember { mutableStateOf(false) }
+
+    if (showProceduralLab) {
+        ProceduralLabDialog(
+            onDismiss = { showProceduralLab = false },
+            onAddToScene = { obj ->
+                viewModel.addProceduralObject(obj)
+                showProceduralLab = false
+            }
+        )
+    }
+
+    previewEntry?.let { entry ->
+        ScenePreviewDialog(
+            entry = entry,
+            isFavorite = entry.id in state.favoriteSceneIds,
+            onToggleFavorite = { viewModel.toggleFavoriteScene(entry.id) },
+            onDismiss = { previewEntry = null },
+            onApply = { light, weather ->
+                viewModel.applyScenePack(entry, overrideLighting = light, overrideWeather = weather)
+                previewEntry = null
+            }
+        )
+    }
 
     LazyColumn(
         modifier = modifier
@@ -133,15 +180,133 @@ fun SceneLibraryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            StudioPanel {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(18.dp))
+                            Text("Procedural 3D Lab", style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary, fontWeight = FontWeight.SemiBold)
+                        }
+                        Text(
+                            "12 math presets · Cartesian, Polar, Spherical & Parametric · ${project.proceduralObjects.size} in scene",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioTextSecondary
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { showProceduralLab = true },
+                        modifier = Modifier.testTag("open_procedural_lab_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary)
+                    ) {
+                        Text("Open Lab", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                if (project.proceduralObjects.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    project.proceduralObjects.forEach { obj ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioElevatedPanel,
+                            border = BorderStroke(1.dp, StudioBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(obj.name, style = MaterialTheme.typography.bodySmall, color = StudioTextPrimary, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "${obj.mode.displayName} · ${obj.materialPreset.displayName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioTextSecondary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.toggleProceduralObjectVisibility(obj.id) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (obj.visible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                                        contentDescription = if (obj.visible) "Hide object" else "Show object",
+                                        tint = if (obj.visible) StudioAccentPrimary else StudioTextMuted
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteProceduralObject(obj.id) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Delete, contentDescription = "Delete object", tint = StudioError)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
             StudioSectionTitle(
-                title = "3D & 2.5D Environment Library",
-                subtitle = "${EnvironmentPreset.entries.size} stylized worlds with custom sky/ground colors, palettes & props"
+                title = "Scene Pack Library ($totalSceneCount)",
+                subtitle = "10 modular categories · tap any world to preview, customize lighting/weather & apply"
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search scenes (village, stadium, neon, beach...)", style = MaterialTheme.typography.bodySmall) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = StudioTextSecondary) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = StudioTextSecondary)
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scene_search_input"),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = StudioAccentPrimary,
+                    unfocusedBorderColor = StudioBorder,
+                    focusedTextColor = StudioTextPrimary,
+                    unfocusedTextColor = StudioTextPrimary
+                )
             )
             Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(categories) { cat ->
+                items(SceneFilterMode.entries) { mode ->
+                    val label = when (mode) {
+                        SceneFilterMode.ALL -> "All ($totalSceneCount)"
+                        SceneFilterMode.FAVORITES -> "Favorites (${state.favoriteSceneIds.size})"
+                        SceneFilterMode.RECENT -> "Recent (${state.recentSceneIds.size})"
+                    }
                     StudioSelectChip(
-                        label = cat,
+                        label = label,
+                        selected = filterMode == mode,
+                        accent = StudioAccentSecondary,
+                        onClick = { filterMode = mode }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    StudioSelectChip(
+                        label = "All Categories",
+                        selected = selectedCategory == null,
+                        onClick = { selectedCategory = null }
+                    )
+                }
+                items(SceneCategory.entries) { cat ->
+                    StudioSelectChip(
+                        label = cat.displayName,
                         selected = selectedCategory == cat,
                         onClick = { selectedCategory = cat }
                     )
@@ -149,35 +314,85 @@ fun SceneLibraryScreen(
             }
         }
 
-        val pairs = filteredEnvs.chunked(2)
-        items(pairs) { rowEnvs ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                rowEnvs.forEach { env ->
-                    val isActive = project.activeEnvironment == env
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { viewModel.selectEnvironment(env) }
-                            .testTag("env_card_${env.name.lowercase()}"),
-                        shape = RoundedCornerShape(12.dp),
-                        color = StudioPanelBg,
-                        border = BorderStroke(if (isActive) 1.5.dp else 1.dp, if (isActive) StudioAccentPrimary else StudioBorder)
-                    ) {
-                        Column {
-                            EnvironmentThumbnailCanvas(env, Modifier.fillMaxWidth().height(84.dp))
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(env.displayName, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary)
-                                Text(
-                                    "${env.category} · ${env.defaultLighting.displayName}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isActive) StudioAccentPrimary else StudioTextSecondary
-                                )
+        if (filteredScenes.isEmpty()) {
+            item {
+                StudioPanel {
+                    Text(
+                        "No scenes match your filter. Try clearing the search or choosing another category.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioTextSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                    )
+                }
+            }
+        } else {
+            val pairs = filteredScenes.chunked(2)
+            items(pairs) { rowEntries ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    rowEntries.forEach { entry ->
+                        val isActive = state.activeScenePackId == entry.id ||
+                            (state.activeScenePackId == null && project.activeEnvironment == entry.basePreset)
+                        val isFav = entry.id in state.favoriteSceneIds
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { previewEntry = entry }
+                                .testTag("scene_card_${entry.id}"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = StudioPanelBg,
+                            border = BorderStroke(if (isActive) 1.5.dp else 1.dp, if (isActive) StudioAccentPrimary else StudioBorder)
+                        ) {
+                            Column {
+                                Box(modifier = Modifier.fillMaxWidth().height(92.dp)) {
+                                    ScenePackThumbnailCanvas(entry, Modifier.matchParentSize())
+                                    IconButton(
+                                        onClick = { viewModel.toggleFavoriteScene(entry.id) },
+                                        modifier = Modifier.align(Alignment.TopEnd).size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                            contentDescription = if (isFav) "Remove favorite" else "Favorite scene",
+                                            tint = if (isFav) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Surface(
+                                        color = StudioBgPrimary.copy(alpha = 0.78f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                    ) {
+                                        Text(
+                                            "${entry.defaultLighting.displayName} · ${entry.defaultWeather.displayName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(entry.name, style = MaterialTheme.typography.titleSmall, color = StudioTextPrimary, maxLines = 1)
+                                    Text(
+                                        entry.category.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isActive) StudioAccentPrimary else StudioTextSecondary,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        entry.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StudioTextMuted,
+                                        fontSize = 10.sp,
+                                        maxLines = 2
+                                    )
+                                }
                             }
                         }
                     }
+                    if (rowEntries.size == 1) Spacer(Modifier.weight(1f))
                 }
-                if (rowEnvs.size == 1) Spacer(Modifier.weight(1f))
             }
         }
 
@@ -238,6 +453,37 @@ fun SceneLibraryScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                Text("Weather", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(listOf(WeatherPreset.CLEAR, WeatherPreset.CLOUDY, WeatherPreset.RAIN, WeatherPreset.SNOW, WeatherPreset.FOG, WeatherPreset.GOLDEN_HAZE, WeatherPreset.NIGHT_MIST)) { wp ->
+                        StudioSelectChip(
+                            label = wp.displayName,
+                            selected = project.lighting.weather == wp,
+                            accent = StudioAccentPrimary,
+                            onClick = { viewModel.selectWeatherPreset(wp) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Real-Time Shadows", style = MaterialTheme.typography.labelMedium, color = StudioTextSecondary)
+                    Switch(
+                        checked = project.shadowsEnabled,
+                        onCheckedChange = { viewModel.setShadowQuality(it, project.lighting.shadowIntensity) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = StudioAccentPrimary)
+                    )
+                }
+                StudioSliderRow(
+                    label = "Shadow Intensity",
+                    value = project.lighting.shadowIntensity,
+                    valueRange = 0f..1f,
+                    onValueChange = { viewModel.setShadowQuality(project.shadowsEnabled, it) },
+                    valueDisplay = "${(project.lighting.shadowIntensity * 100).toInt()}%"
+                )
                 StudioSliderRow(
                     label = "Directional Sun",
                     value = project.lighting.directionalIntensity,

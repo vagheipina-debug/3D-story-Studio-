@@ -111,7 +111,29 @@ enum class EnvironmentPreset(
     POLICE_STATION("Police Station", "City", LightingPreset.DAY, listOf("police station", "police")),
     MANSION("Mansion", "Town", LightingPreset.SUNSET, listOf("mansion", "manor")),
     INDOOR_ROOM("Indoor Room", "Indoor", LightingPreset.INDOOR, listOf("indoor room", "room")),
-    CUSTOM_EMPTY("Custom Empty", "Custom", LightingPreset.DAY, listOf("custom empty", "empty", "stage"));
+    CUSTOM_EMPTY("Custom Empty", "Custom", LightingPreset.DAY, listOf("custom empty", "empty", "stage")),
+    TRAIN_STATION("Train Station", "City", LightingPreset.DAY, listOf("train station", "station", "railway", "platform")),
+    BUSY_BAZAAR("Busy Bazaar", "Town", LightingPreset.SUNSET, listOf("bazaar", "busy bazaar", "market stall")),
+    HOSPITAL_WARD("Hospital Ward", "Indoor", LightingPreset.INDOOR, listOf("hospital", "hospital ward", "clinic")),
+    COURTROOM("Courtroom", "Indoor", LightingPreset.INDOOR, listOf("courtroom", "court", "judge")),
+    BANK_VAULT("Bank & Vault", "City", LightingPreset.INDOOR, listOf("bank", "vault", "bank vault")),
+    SHOPPING_MALL("Shopping Mall", "Indoor", LightingPreset.INDOOR, listOf("mall", "shopping mall")),
+    CAFE_BAKERY("Cafe & Bakery", "Indoor", LightingPreset.INDOOR, listOf("cafe", "bakery", "coffee shop")),
+    TV_NEWS_STUDIO("TV News Studio", "Indoor", LightingPreset.INDOOR, listOf("news studio", "tv studio", "studio")),
+    SCIENCE_LAB("Science Lab", "Indoor", LightingPreset.INDOOR, listOf("lab", "science lab", "laboratory")),
+    LIBRARY("Library", "Indoor", LightingPreset.INDOOR, listOf("library", "books")),
+    COZY_BEDROOM("Cozy Bedroom", "Indoor", LightingPreset.INDOOR, listOf("bedroom", "cozy bedroom")),
+    MODERN_KITCHEN("Modern Kitchen", "Indoor", LightingPreset.INDOOR, listOf("kitchen", "modern kitchen")),
+    PARK_FOUNTAIN("Park & Fountain", "Town", LightingPreset.DAY, listOf("fountain", "park fountain")),
+    FOREST_CAMPFIRE("Forest & Campfire", "Nature", LightingPreset.NIGHT, listOf("forest", "campfire", "woods", "camp")),
+    MOUNTAIN_WATERFALL("Mountain Waterfall", "Nature", LightingPreset.DAY, listOf("waterfall", "river")),
+    BEACH_PIER("Beach & Pier", "Nature", LightingPreset.SUNSET, listOf("beach", "pier", "ocean", "shore")),
+    DESERT_RUINS("Desert & Ruins", "Nature", LightingPreset.SUNSET, listOf("desert", "ruins", "sand dunes")),
+    VILLAGE_FARM("Village Farm", "Town", LightingPreset.DAY, listOf("farm", "barn", "village farm")),
+    HIGHWAY_BRIDGE("Highway & Bridge", "City", LightingPreset.SUNSET, listOf("highway", "bridge")),
+    CYBERPUNK_ALLEY("Cyberpunk Alley", "Action & Sci-Fi", LightingPreset.NIGHT, listOf("cyberpunk", "neon alley", "alley")),
+    MEDIEVAL_CASTLE("Medieval Castle", "Action & Sci-Fi", LightingPreset.SUNSET, listOf("castle", "medieval castle", "throne")),
+    SPACESHIP_BRIDGE("Spaceship Bridge", "Action & Sci-Fi", LightingPreset.NIGHT, listOf("spaceship", "spaceship bridge", "starship"));
 
     companion object {
         fun fromScriptName(raw: String): EnvironmentPreset? {
@@ -142,7 +164,11 @@ enum class LightingPreset(val displayName: String) {
 
 enum class WeatherPreset(val displayName: String) {
     CLEAR("Clear"),
+    CLOUDY("Cloudy"),
     OVERCAST("Overcast"),
+    RAIN("Rain"),
+    SNOW("Snow"),
+    FOG("Fog"),
     GOLDEN_HAZE("Golden Haze"),
     NIGHT_MIST("Night Mist")
 }
@@ -829,6 +855,7 @@ data class StoryProject(
     val styleConfig: StyleRenderConfig = StyleRenderConfig(),
     val colorPalette: SceneColorPalette = SceneColorPalette.DEFAULT,
     val props: List<SceneProp> = emptyList(),
+    val proceduralObjects: List<ProceduralObject> = emptyList(),
     val characters: List<CharacterProfile> = emptyList(),
     val scriptText: String = "",
     val timelineEvents: List<TimelineEvent> = emptyList(),
@@ -840,7 +867,8 @@ data class StoryProject(
     val cameraConfig: CameraConfig = CameraConfig(),
     val exportSettings: ExportSettings = ExportSettings(),
     val previewQuality: PreviewQuality = PreviewQuality.MEDIUM,
-    val shadowsEnabled: Boolean = true
+    val shadowsEnabled: Boolean = true,
+    val audioMixSettings: StoryAudioMixSettings = StoryAudioMixSettings()
 ) {
     val totalDurationSec: Float
         get() = timelineEvents.maxOfOrNull { it.endTimeSec }?.coerceAtLeast(4f) ?: 6f

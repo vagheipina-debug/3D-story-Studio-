@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AudioStudioEngine
 import com.example.audio.OfflineTtsVoiceInfo
+import com.example.audio.ProceduralSfxPreset
 import com.example.data.CharacterCatalog
 import com.example.data.CharacterCatalogEntry
 import com.example.data.ProjectRepository
@@ -43,10 +44,14 @@ import com.example.model.LipSyncSettings
 import com.example.model.OutfitColorPreset
 import com.example.model.PoseSequenceStep
 import com.example.model.PreviewQuality
+import com.example.model.ProceduralObject
 import com.example.model.PropType
 import com.example.model.ResolutionPreset
 import com.example.model.SceneColorPalette
+import com.example.model.ScenePackEntry
 import com.example.model.SceneProp
+import com.example.model.StoryAudioMixSettings
+import com.example.model.WeatherPreset
 import com.example.model.ScriptDiagnostic
 import com.example.model.StoryProject
 import com.example.model.StyleRenderConfig
@@ -140,7 +145,10 @@ data class StudioUiState(
     val exportProgress: ExportProgress? = null,
     val lastExportResult: ExportResultInfo? = null,
     val exportError: ExportFailureState? = null,
-    val lastBackupFile: File? = null
+    val lastBackupFile: File? = null,
+    val favoriteSceneIds: Set<String> = setOf("town_square", "indian_village", "spaceship_bridge"),
+    val recentSceneIds: List<String> = listOf("town_square"),
+    val activeScenePackId: String? = null
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -910,6 +918,88 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         showToast("Switched scene to ${env.displayName}")
     }
 
+    fun applyScenePack(
+        entry: ScenePackEntry,
+        overrideLighting: LightingPreset? = null,
+        overrideWeather: WeatherPreset? = null
+    ) {
+        val chosenLight = overrideLighting ?: entry.defaultLighting
+        val chosenWeather = overrideWeather ?: entry.defaultWeather
+        val baseLight = SceneEvaluator.lightingPresetDefaults(chosenLight).copy(
+            weather = chosenWeather,
+            fogDensity = when (chosenWeather) {
+                WeatherPreset.FOG -> 0.036f
+                WeatherPreset.RAIN -> 0.024f
+                WeatherPreset.SNOW -> 0.026f
+                WeatherPreset.CLOUDY, WeatherPreset.OVERCAST -> 0.018f
+                else -> entry.fogDensity
+            },
+            skyTopColorHex = entry.skyTopHex,
+            backgroundColorHex = entry.horizonHex,
+            groundColorHex = entry.groundHex
+        )
+        updateActiveProject { p ->
+            val firstSceneIdx = p.timelineEvents.indexOfFirst { it.trackType == TrackType.SCENE }
+            val updatedEvents = p.timelineEvents.mapIndexed { idx, ev ->
+                if (idx == firstSceneIdx) {
+                    ev.copy(
+                        environment = entry.basePreset,
+                        lighting = chosenLight,
+                        label = "${entry.name} (${chosenLight.displayName})"
+                    )
+                } else ev
+            }
+            val preservedUserProps = p.props.filterNot { it.id.startsWith("pack_") }
+            p.copy(
+                activeEnvironment = entry.basePreset,
+                lighting = baseLight,
+                props = preservedUserProps + entry.defaultProps,
+                timelineEvents = updatedEvents
+            )
+        }
+        _uiState.update { state ->
+            val updatedRecent = (listOf(entry.id) + state.recentSceneIds.filterNot { it == entry.id }).take(12)
+            state.copy(recentSceneIds = updatedRecent, activeScenePackId = entry.id)
+        }
+        showToast("Applied '${entry.name}' (${chosenLight.displayName} · ${chosenWeather.displayName})")
+    }
+
+    fun toggleFavoriteScene(sceneId: String) {
+        _uiState.update { state ->
+            val next = if (sceneId in state.favoriteSceneIds) {
+                state.favoriteSceneIds - sceneId
+            } else {
+                state.favoriteSceneIds + sceneId
+            }
+            state.copy(favoriteSceneIds = next)
+        }
+    }
+
+    fun selectWeatherPreset(weather: WeatherPreset) {
+        val fog = when (weather) {
+            WeatherPreset.FOG -> 0.038f
+            WeatherPreset.RAIN -> 0.024f
+            WeatherPreset.SNOW -> 0.026f
+            WeatherPreset.CLOUDY, WeatherPreset.OVERCAST -> 0.019f
+            WeatherPreset.GOLDEN_HAZE -> 0.014f
+            WeatherPreset.NIGHT_MIST -> 0.020f
+            WeatherPreset.CLEAR -> 0.006f
+        }
+        updateActiveProject { p ->
+            p.copy(lighting = p.lighting.copy(weather = weather, fogDensity = fog))
+        }
+        showToast("Weather set to ${weather.displayName}")
+    }
+
+    fun setShadowQuality(enabled: Boolean, intensity: Float) {
+        updateActiveProject { p ->
+            p.copy(
+                shadowsEnabled = enabled,
+                lighting = p.lighting.copy(shadowIntensity = intensity.coerceIn(0f, 1f))
+            )
+        }
+    }
+
     fun selectLightingPreset(preset: LightingPreset) {
         val cfg = SceneEvaluator.lightingPresetDefaults(preset)
         updateActiveProject { p ->
@@ -986,6 +1076,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteProp(propId: String) {
         updateActiveProject { p -> p.copy(props = p.props.filterNot { it.id == propId }) }
         _uiState.update { it.copy(selectedPropId = null) }
+    }
+
+    // --- Procedural 3D Lab Objects ---
+
+    fun addProceduralObject(obj: ProceduralObject) {
+        updateActiveProject { p -> p.copy(proceduralObjects = p.proceduralObjects + obj) }
+        showToast("Added '${obj.name}' (${obj.mode.displayName}) to scene")
+    }
+
+    fun toggleProceduralObjectVisibility(id: String) {
+        updateActiveProject { p ->
+            p.copy(
+                proceduralObjects = p.proceduralObjects.map {
+                    if (it.id == id) it.copy(visible = !it.visible) else it
+                }
+            )
+        }
+    }
+
+    fun deleteProceduralObject(id: String) {
+        updateActiveProject { p ->
+            p.copy(proceduralObjects = p.proceduralObjects.filterNot { it.id == id })
+        }
+        showToast("Removed procedural object from scene")
     }
 
     // --- Script Editor & Compilation ---
@@ -1871,6 +1985,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateLipSyncSettings(settings: LipSyncSettings) {
         updateActiveProject(recordUndo = false) { it.copy(lipSyncSettings = settings) }
+    }
+
+    fun updateAudioMixSettings(settings: StoryAudioMixSettings) {
+        updateActiveProject(recordUndo = false) { it.copy(audioMixSettings = settings) }
+    }
+
+    fun addSpotSfxEvent(preset: ProceduralSfxPreset) {
+        val state = _uiState.value
+        val start = state.playbackTimeSec.coerceAtLeast(0f)
+        val ev = TimelineEvent(
+            trackType = TrackType.SFX,
+            label = "SFX: ${preset.displayName}",
+            startTimeSec = start,
+            durationSec = preset.defaultDurationSec,
+            sfxPreset = preset.name,
+            volume = preset.defaultVolume
+        )
+        updateActiveProject { p ->
+            p.copy(timelineEvents = (p.timelineEvents + ev).sortedBy { it.startTimeSec })
+        }
+        showToast("Added [SFX: ${preset.displayName}] at ${"%.1f".format(start)}s")
     }
 
     // --- Subtitles & Studio Settings ---

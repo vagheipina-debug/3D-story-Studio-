@@ -71,18 +71,22 @@ object ExternalAiImportParser {
   Keywords: inventor, friend
 
 ## SCENES
+(Available scenes include: Town Square, Modern City, Village, Train Station, Busy Bazaar, School, Classroom, Office, Hospital Ward, Courtroom, Bank Vault, Shopping Mall, Cafe & Bakery, TV News Studio, Science Lab, Library, Cozy Bedroom, Modern Kitchen, Park Fountain, Forest Campfire, Mountain Waterfall, Beach Pier, Desert Ruins, Village Farm, Highway Bridge, Cyberpunk Alley, Medieval Castle, Spaceship Bridge)
 Scene 1: Town Square, Sunset
 Camera: Wide Establishing, Slow Push-In
 Action: Raju runs in excited holding a glowing map
 SFX: WHOOSH
+VFX: SPARKLE
 
-Scene 2: Park, Day
+Scene 2: Spaceship Bridge, Night
 Camera: Medium Close-up, Left-to-Right Pan, target=Maya
 Action: Maya thinks carefully and points forward
+[EMOTE: THINK] [PROP: TABLE]
 
 ## DIALOGUE
-[00:00 - 00:03] RAJU (excited): "Maya! I found the secret clue!"
-[00:03 - 00:06] MAYA (thinking): "Wait a second... let me see that map."
+(Optional tags: [EMOTION: Cheerful | Dramatic | Whispered | Angry | Scared | Emotional], <laugh>, <sigh>, <gasp>, <short pause>)
+[00:00 - 00:03] RAJU (excited): "Maya! I found the secret clue! <laugh>"
+[00:03 - 00:06] MAYA (thinking): "[EMOTION: Dramatic] Wait a second... <short pause> let me see that map."
 [00:06 - 00:09] RAJU (happy): "This is going to be epic!"
 """
 
