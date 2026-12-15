@@ -54,6 +54,8 @@ import com.example.model.SubtitleStyle
 import com.example.model.TimelineEvent
 import com.example.model.TrackType
 import com.example.model.VideoQualityTier
+import com.example.data.CharacterRegistry
+import com.example.model.AiImportPreview
 import com.example.script.ScriptAutoDirector
 import com.example.script.ScriptEngine
 import com.example.script.ScriptStatement
@@ -239,6 +241,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val created = repository.createFromTemplate(templateId)
             openProject(created)
             showToast("Created '${created.name}'")
+        }
+    }
+
+    fun createProjectFromAiImport(
+        preview: AiImportPreview,
+        createNewIds: Set<String>
+    ) {
+        viewModelScope.launch {
+            val base = repository.createFromTemplate("blank")
+            val envHint = preview.sceneBeats.firstOrNull { it.environment != null }?.environment
+            val named = if (envHint != null) {
+                base.copy(name = "${envHint.displayName} AI Story", characters = emptyList())
+            } else {
+                base.copy(name = "AI Imported Story", characters = emptyList())
+            }
+            openProject(named)
+            importAiBundle(preview = preview, replaceExisting = true, createNewIds = createNewIds)
         }
     }
 
@@ -659,6 +678,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     toonShadingIntensity = 0.90f,
                     shadowIntensity = 0.62f
                 )
+                AnimationStyle.NOODLE_RIG -> cur.copy(
+                    animationStyle = style,
+                    outlinesEnabled = true,
+                    outlineThickness = 1.35f,
+                    toonShadingIntensity = 0.85f,
+                    shadowIntensity = 0.25f,
+                    flatShadingEnabled = true
+                )
             }
             p.copy(styleConfig = next)
         }
@@ -1056,6 +1083,196 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _uiState.update { it.copy(diagnostics = compiled.diagnostics) }
         showToast("Auto-directed ${directed.sceneCount} scene(s) across ${directed.dialogueLineCount} lines!")
+    }
+
+    /**
+     * Imports a previewed offline bundle from external AI (Gemini / Claude / ChatGPT):
+     * resolves matched or newly-created characters, merges or replaces editable script text,
+     * and compiles timeline events immediately (full Undo support).
+     */
+    fun importAiBundle(
+        preview: AiImportPreview,
+        replaceExisting: Boolean,
+        createNewIds: Set<String>
+    ) {
+        val project = _uiState.value.activeProject ?: return
+        val workingChars = project.characters.toMutableList()
+        var addedCharCount = 0
+
+        for (match in preview.characterMatches) {
+            val forceNew = match.candidate.id in createNewIds
+            val existing = if (!forceNew) match.existingMatch else null
+            if (existing != null) continue
+
+            val canonicalBase = match.candidate.canonicalScriptName
+            val existingNames = workingChars.map { it.name.uppercase() }.toSet()
+            var resolvedName = canonicalBase
+            var suffix = 2
+            if (forceNew) {
+                while (resolvedName in existingNames) {
+                    resolvedName = "${canonicalBase}_$suffix"
+                    suffix++
+                }
+            } else if (resolvedName in existingNames) {
+                continue
+            }
+
+            val anchor = CharacterRegistry.nextNonOverlappingAnchor(workingChars, match.suggestedCustomProfile.resolvedRigType)
+            val newProfile = if (!forceNew && match.hasStrongMatch && match.catalogMatch != null) {
+                match.catalogMatch.toCharacterProfile(
+                    resolvedName = resolvedName,
+                    x = anchor.x,
+                    z = anchor.z,
+                    rotationY = anchor.rotationY
+                )
+            } else {
+                match.suggestedCustomProfile.copy(
+                    id = UUID.randomUUID().toString(),
+                    name = resolvedName,
+                    x = anchor.x,
+                    z = anchor.z,
+                    rotationY = anchor.rotationY
+                )
+            }
+            workingChars += newProfile
+            addedCharCount++
+        }
+
+        val hasScriptContent = preview.generatedScriptText.isNotBlank()
+        val finalScript = when {
+            !hasScriptContent -> project.scriptText
+            replaceExisting || project.scriptText.isBlank() -> preview.generatedScriptText
+            else -> "${project.scriptText.trimEnd()}\n\n${preview.generatedScriptText}"
+        }
+
+        val compiled = if (hasScriptContent) {
+            ScriptEngine.compile(
+                scriptText = finalScript,
+                characters = workingChars,
+                audioAssets = project.audioAssets,
+                pauseBufferSec = project.lipSyncSettings.pauseBufferSec,
+                autoSpawnMissing = true
+            )
+        } else null
+
+        val finalChars = compiled?.resolvedCharacters?.takeIf { it.isNotEmpty() } ?: workingChars
+
+        updateActiveProject { p ->
+            val updatedLangs = p.languageVersions.map {
+                if (it.code == p.activeLanguageCode) it.copy(scriptText = finalScript) else it
+            }
+            val firstScene = compiled?.events?.firstOrNull { it.trackType == TrackType.SCENE }
+            p.copy(
+                characters = finalChars,
+                scriptText = finalScript,
+                languageVersions = updatedLangs,
+                timelineEvents = compiled?.events?.takeIf { it.isNotEmpty() } ?: p.timelineEvents,
+                activeEnvironment = firstScene?.environment ?: p.activeEnvironment,
+                lighting = firstScene?.lighting?.let { SceneEvaluator.lightingPresetDefaults(it) } ?: p.lighting
+            )
+        }
+
+        compiled?.let { res ->
+            _uiState.update { it.copy(diagnostics = res.diagnostics) }
+        }
+        if (addedCharCount > 0) {
+            _uiState.update { it.copy(selectedCharacterId = finalChars.lastOrNull()?.id) }
+        }
+
+        val summary = buildList {
+            if (addedCharCount > 0) add("$addedCharCount actor(s)")
+            if (preview.sceneCount > 0) add("${preview.sceneCount} scene(s)")
+            if (preview.dialogueLines.size > 0) add("${preview.dialogueLines.size} line(s)")
+        }.joinToString(", ").ifBlank { "AI content" }
+        showToast("Imported $summary!")
+    }
+
+    /**
+     * Links an existing project AudioAsset directly to a timeline subtitle/dialogue line.
+     */
+    fun linkAudioAssetToDialogueLine(eventId: String, asset: AudioAsset) {
+        val project = _uiState.value.activeProject ?: return
+        val targetEvent = project.timelineEvents.firstOrNull { it.id == eventId } ?: return
+        val clipDur = asset.effectiveDurationSec.coerceAtLeast(0.4f)
+
+        updateActiveProject { p ->
+            val existingDialogue = p.timelineEvents.firstOrNull { ev ->
+                ev.trackType == TrackType.DIALOGUE &&
+                    kotlin.math.abs(ev.startTimeSec - targetEvent.startTimeSec) < 0.25f &&
+                    ev.characterName == targetEvent.characterName
+            }
+            val updatedEvents = if (existingDialogue != null) {
+                p.timelineEvents.map { ev ->
+                    if (ev.id == existingDialogue.id) {
+                        ev.copy(
+                            audioFileName = asset.fileName,
+                            durationSec = clipDur,
+                            volume = asset.volume
+                        )
+                    } else if (ev.id == targetEvent.id) {
+                        ev.copy(durationSec = clipDur)
+                    } else ev
+                }
+            } else {
+                val dlg = TimelineEvent(
+                    trackType = TrackType.DIALOGUE,
+                    label = "${targetEvent.characterName ?: "Voice"}: ${asset.displayName}",
+                    startTimeSec = targetEvent.startTimeSec,
+                    durationSec = clipDur,
+                    characterName = targetEvent.characterName,
+                    audioFileName = asset.fileName,
+                    volume = asset.volume
+                )
+                (p.timelineEvents + dlg).sortedBy { it.startTimeSec }
+            }
+            p.copy(timelineEvents = updatedEvents)
+        }
+        showToast("Linked '${asset.fileName}' to ${targetEvent.characterName ?: "line"}")
+    }
+
+    /**
+     * Synthesizes offline Android TTS for a single timeline subtitle/dialogue line and links it.
+     */
+    fun generateTtsForTimelineLine(eventId: String) {
+        val project = _uiState.value.activeProject ?: return
+        val ev = project.timelineEvents.firstOrNull { it.id == eventId } ?: return
+        val text = ev.subtitleText?.takeIf { it.isNotBlank() } ?: return
+        val speaker = ev.characterName?.let { name ->
+            project.characters.firstOrNull {
+                it.name.equals(name, ignoreCase = true) ||
+                    it.alias.equals(name, ignoreCase = true) ||
+                    it.aliases.any { a -> a.equals(name, ignoreCase = true) }
+            }
+        } ?: project.characters.firstOrNull() ?: return
+        if (_uiState.value.isGeneratingTts) return
+
+        pausePlayback()
+        _uiState.update { it.copy(isGeneratingTts = true, bannerError = null) }
+        viewModelScope.launch {
+            val result = audioEngine.synthesizeTtsToAsset(
+                dialogueText = text,
+                characterName = speaker.name,
+                characterId = speaker.id,
+                voiceProfile = speaker.voiceProfile,
+                activeProjectLangCode = project.activeLanguageCode,
+                characterPresetType = speaker.presetType
+            )
+            result.onSuccess { asset ->
+                updateActiveProject { p -> p.copy(audioAssets = p.audioAssets + asset) }
+                linkAudioAssetToDialogueLine(eventId, asset)
+                _uiState.update { it.copy(isGeneratingTts = false, selectedAudioId = asset.id) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isGeneratingTts = false,
+                        bannerError = StudioBannerError(
+                            title = "Offline TTS Failed",
+                            detail = err.message ?: "Android built-in TTS could not synthesize this line."
+                        )
+                    )
+                }
+            }
+        }
     }
 
     /**

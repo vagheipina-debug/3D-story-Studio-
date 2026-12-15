@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -51,7 +52,9 @@ import com.example.model.FacialExpression
 import com.example.model.HairStyle
 import com.example.model.HeadProportionPreset
 import com.example.model.MouthStyle
+import com.example.model.AiImportFocus
 import com.example.model.OutfitColorPreset
+import com.example.ui.components.AiImportDialog
 import com.example.ui.components.CharacterLibraryDialog
 import com.example.ui.components.CharacterTurntable3D
 import com.example.ui.components.CharacterVoiceInspectorContent
@@ -98,6 +101,7 @@ fun CharacterCreatorScreen(
     var turntableZoom by remember { mutableFloatStateOf(3.5f) }
     var activeCategory by remember { mutableStateOf(CharCategory.STYLE) }
     var showAddPresetDialog by remember { mutableStateOf(false) }
+    var showAiCharImportDialog by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize().background(StudioBgPrimary)) {
         val isWide = maxWidth >= 760.dp
@@ -108,7 +112,7 @@ fun CharacterCreatorScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(modifier = Modifier.weight(0.45f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CharacterRosterBar(project.characters, selectedChar, viewModel, { showAddPresetDialog = true })
+                    CharacterRosterBar(project.characters, selectedChar, viewModel, { showAddPresetDialog = true }, { showAiCharImportDialog = true })
                     CharacterTurntable3D(
                         character = selectedChar,
                         yawDeg = turntableYaw,
@@ -136,7 +140,7 @@ fun CharacterCreatorScreen(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CharacterRosterBar(project.characters, selectedChar, viewModel, { showAddPresetDialog = true })
+                CharacterRosterBar(project.characters, selectedChar, viewModel, { showAddPresetDialog = true }, { showAiCharImportDialog = true })
                 CharacterTurntable3D(
                     character = selectedChar,
                     yawDeg = turntableYaw,
@@ -172,6 +176,19 @@ fun CharacterCreatorScreen(
             }
         )
     }
+
+    if (showAiCharImportDialog) {
+        AiImportDialog(
+            existingCharacters = project.characters,
+            initialFocus = AiImportFocus.CHARACTER_ONLY,
+            onDismiss = { showAiCharImportDialog = false },
+            onNotify = { viewModel.showToast(it) },
+            onConfirmImport = { preview, _, createNewIds ->
+                viewModel.importAiBundle(preview, replaceExisting = false, createNewIds = createNewIds)
+                showAiCharImportDialog = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -179,7 +196,8 @@ private fun CharacterRosterBar(
     characters: List<CharacterProfile>,
     selectedChar: CharacterProfile?,
     viewModel: StudioViewModel,
-    onAddClick: () -> Unit
+    onAddClick: () -> Unit,
+    onPasteAiCharClick: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -205,6 +223,16 @@ private fun CharacterRosterBar(
                     accent = StudioAccentSecondary,
                     onClick = onAddClick,
                     modifier = Modifier.testTag("add_character_button")
+                )
+            }
+            item {
+                StudioSelectChip(
+                    label = "Paste AI",
+                    selected = false,
+                    icon = Icons.Outlined.AutoAwesome,
+                    accent = StudioAccentPrimary,
+                    onClick = onPasteAiCharClick,
+                    modifier = Modifier.testTag("paste_ai_character_button")
                 )
             }
         }

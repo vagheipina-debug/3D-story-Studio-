@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -74,7 +75,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine3d.EvaluatedSceneFrame
+import com.example.model.AiImportFocus
 import com.example.model.DiagnosticSeverity
+import com.example.ui.components.AiImportDialog
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSelectChip
 import com.example.ui.components.StudioViewport3D
@@ -107,6 +110,7 @@ fun ScriptEditorScreen(
     val context = LocalContext.current
     var showSplitPreview by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(true) }
+    var showAiImportDialog by remember { mutableStateOf(false) }
     var textFieldValue by remember(project.id, project.activeLanguageCode) {
         mutableStateOf(TextFieldValue(project.scriptText))
     }
@@ -212,6 +216,34 @@ fun ScriptEditorScreen(
                     }
                 )
             }
+        }
+
+        // Primary Hybrid Workflow CTA: Paste structured output from external AI (offline parser)
+        Button(
+            onClick = { showAiImportDialog = true },
+            enabled = !state.isGeneratingTts,
+            colors = ButtonDefaults.buttonColors(containerColor = StudioAccentPrimary),
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("script_paste_from_ai_button")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.AutoAwesome,
+                contentDescription = null,
+                tint = StudioBgPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Paste from AI (Import Script / Scenes / Actors)",
+                color = StudioBgPrimary,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
         }
 
         // 1-Tap Offline Automation Row: Auto-Direct (Scenes + Cameras + Poses) & Voice Script (TTS)
@@ -554,6 +586,19 @@ fun ScriptEditorScreen(
                 }
             }
         }
+    }
+
+    if (showAiImportDialog) {
+        AiImportDialog(
+            existingCharacters = project.characters,
+            initialFocus = AiImportFocus.FULL_SCRIPT,
+            onDismiss = { showAiImportDialog = false },
+            onNotify = { viewModel.showToast(it) },
+            onConfirmImport = { preview, replaceExisting, createNewIds ->
+                viewModel.importAiBundle(preview, replaceExisting, createNewIds)
+                showAiImportDialog = false
+            }
+        )
     }
 }
 

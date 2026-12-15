@@ -32,9 +32,12 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,8 +69,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.model.AiImportFocus
 import com.example.model.AudioAsset
 import com.example.model.AudioCategory
+import com.example.model.TrackType
+import com.example.ui.components.AiImportDialog
 import com.example.ui.components.AudioStudioOfflineTtsSection
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSectionTitle
@@ -106,6 +112,8 @@ fun AudioStudioScreen(
     var renameInput by remember { mutableStateOf("") }
     var showMicRationaleDialog by remember { mutableStateOf(false) }
     var micPermissionDenied by remember { mutableStateOf(false) }
+    var showAiDialogueDialog by remember { mutableStateOf(false) }
+    var linkTargetEventId by remember { mutableStateOf<String?>(null) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -195,6 +203,17 @@ fun AudioStudioScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showAiDialogueDialog = true },
+                    border = BorderStroke(1.dp, StudioAccentSecondary),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("audio_import_ai_dialogue_button")
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Paste from AI · Import Dialogue Script", color = StudioAccentSecondary, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
@@ -205,6 +224,97 @@ fun AudioStudioScreen(
                 viewModel = viewModel,
                 onUploadForCharacter = onUploadCharacterVoice
             )
+        }
+
+        // Imported / Script Dialogue Lines with 1-tap Link Audio or TTS
+        val subtitleEvents = project.timelineEvents.filter { it.trackType == TrackType.SUBTITLE && !it.subtitleText.isNullOrBlank() }
+        if (subtitleEvents.isNotEmpty()) {
+            item {
+                StudioPanel {
+                    StudioSectionTitle(
+                        title = "Timeline Dialogue Lines (${subtitleEvents.size})",
+                        subtitle = "Link an audio file or generate offline TTS for any line"
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        subtitleEvents.take(8).forEach { sub ->
+                            val linkedAudio = project.timelineEvents.firstOrNull { dlg ->
+                                dlg.trackType == TrackType.DIALOGUE &&
+                                    kotlin.math.abs(dlg.startTimeSec - sub.startTimeSec) < 0.25f &&
+                                    dlg.characterName == sub.characterName &&
+                                    !dlg.audioFileName.isNullOrBlank()
+                            }?.audioFileName
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = StudioBgSecondary,
+                                border = BorderStroke(1.dp, StudioBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = sub.characterName ?: "ACTOR",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = StudioAccentPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${"%.1f".format(sub.startTimeSec)}s – ${"%.1f".format(sub.endTimeSec)}s",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                            color = StudioTextMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = sub.subtitleText.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StudioTextPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = linkedAudio?.let { "Linked: $it" } ?: "No audio linked",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (linkedAudio != null) StudioSuccess else StudioWarning,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { viewModel.generateTtsForTimelineLine(sub.id) },
+                                            enabled = !state.isGeneratingTts,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.RecordVoiceOver, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("TTS", color = StudioAccentSecondary, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        TextButton(
+                                            onClick = { linkTargetEventId = sub.id },
+                                            enabled = project.audioAssets.isNotEmpty(),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Link, contentDescription = null, tint = StudioAccentPrimary, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Link", color = StudioAccentPrimary, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Category Filter Row
@@ -581,6 +691,72 @@ fun AudioStudioScreen(
             dismissButton = {
                 TextButton(onClick = { showMicRationaleDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = StudioTextSecondary)
+                }
+            }
+        )
+    }
+
+    if (showAiDialogueDialog) {
+        AiImportDialog(
+            existingCharacters = project.characters,
+            initialFocus = AiImportFocus.DIALOGUE_ONLY,
+            onDismiss = { showAiDialogueDialog = false },
+            onNotify = { viewModel.showToast(it) },
+            onConfirmImport = { preview, replaceExisting, createNewIds ->
+                viewModel.importAiBundle(preview, replaceExisting, createNewIds)
+                showAiDialogueDialog = false
+            }
+        )
+    }
+
+    linkTargetEventId?.let { targetId ->
+        val voiceAssets = project.audioAssets.filter { it.category == AudioCategory.VOICE }
+            .ifEmpty { project.audioAssets }
+        AlertDialog(
+            onDismissRequest = { linkTargetEventId = null },
+            containerColor = StudioElevatedPanel,
+            title = { Text("Link Audio to Dialogue Line", color = StudioTextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    voiceAssets.take(10).forEach { asset ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioBgSecondary,
+                            border = BorderStroke(1.dp, StudioBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    viewModel.linkAudioAssetToDialogueLine(targetId, asset)
+                                    linkTargetEventId = null
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = asset.fileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${"%.1f".format(asset.effectiveDurationSec)}s",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                    color = StudioAccentSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { linkTargetEventId = null }) {
+                    Text("Close", color = StudioTextSecondary)
                 }
             }
         )

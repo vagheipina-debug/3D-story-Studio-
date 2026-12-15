@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
@@ -62,8 +63,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AiImportFocus
+import com.example.model.AiImportPreview
 import com.example.model.EnvironmentPreset
 import com.example.model.StoryProject
+import com.example.ui.components.AiImportDialog
 import com.example.ui.components.EnvironmentThumbnailCanvas
 import com.example.ui.components.StudioPanel
 import com.example.ui.components.StudioSectionTitle
@@ -103,6 +107,8 @@ fun DashboardScreen(
     projects: List<StoryProject>,
     onOpenProject: (StoryProject) -> Unit,
     onCreateFromTemplate: (String) -> Unit,
+    onCreateFromAi: (AiImportPreview, Set<String>) -> Unit = { _, _ -> },
+    onNotify: (String) -> Unit = {},
     onImportProject: () -> Unit,
     onDuplicateProject: (StoryProject) -> Unit,
     onRenameProject: (StoryProject, String) -> Unit,
@@ -115,6 +121,7 @@ fun DashboardScreen(
     var renameTarget by remember { mutableStateOf<StoryProject?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<StoryProject?>(null) }
+    var showAiImportDialog by remember { mutableStateOf(false) }
 
     val quickTemplates = remember {
         listOf(
@@ -222,6 +229,19 @@ fun DashboardScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Import JSON", color = StudioTextPrimary)
                         }
+                    }
+                    OutlinedButton(
+                        onClick = { showAiImportDialog = true },
+                        border = BorderStroke(1.dp, StudioAccentSecondary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("dashboard_paste_from_ai_button")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = StudioAccentSecondary, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Paste from AI", color = StudioAccentSecondary, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -453,6 +473,19 @@ fun DashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("Cancel", color = StudioTextSecondary) }
+            }
+        )
+    }
+
+    if (showAiImportDialog) {
+        AiImportDialog(
+            existingCharacters = emptyList(),
+            initialFocus = AiImportFocus.FULL_SCRIPT,
+            onDismiss = { showAiImportDialog = false },
+            onNotify = onNotify,
+            onConfirmImport = { preview, _, createNewIds ->
+                showAiImportDialog = false
+                onCreateFromAi(preview, createNewIds)
             }
         )
     }
